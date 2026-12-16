@@ -1,4 +1,4 @@
-"""かな帖 v1.3.0 云端后端（FastAPI + Uvicorn + PyMySQL）。
+"""かな帖 v1.4.0 云端后端（FastAPI + Uvicorn + PyMySQL）。
 
 提供：
 - 账号：注册 / 登录 / 登出 / 当前用户 / 修改密码 / 注销账号（PBKDF2 加盐哈希，会话存数据库）
@@ -52,7 +52,7 @@ from backend.security import (
     verify_password,
 )
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 MAX_CHAT_BODY = 1_000_000
 MAX_CHAT_MESSAGES = 40
 MAX_CHAT_MESSAGE_CHARS = 8_000

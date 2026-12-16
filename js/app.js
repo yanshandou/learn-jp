@@ -392,6 +392,27 @@
     LESSON_BY_ID[lesson.id] = lesson;
   });
 
+  var COURSE = window.KANA_COURSE && typeof window.KANA_COURSE === 'object' ? window.KANA_COURSE : null;
+  var COURSE_LESSONS = [];
+  var COURSE_BY_ID = Object.create(null);
+  var COURSE_TAGS = [];
+  if (COURSE && Array.isArray(COURSE.lessons)) {
+    COURSE_LESSONS = COURSE.lessons
+      .filter(function (lesson) {
+        return lesson && typeof lesson === 'object' && typeof lesson.id === 'string' && lesson.id;
+      })
+      .slice()
+      .sort(function (a, b) {
+        return (Number(a.order) || 0) - (Number(b.order) || 0);
+      });
+    COURSE_LESSONS.forEach(function (lesson) {
+      COURSE_BY_ID[lesson.id] = lesson;
+      (Array.isArray(lesson.tags) ? lesson.tags : []).forEach(function (tag) {
+        if (typeof tag === 'string' && tag && COURSE_TAGS.indexOf(tag) === -1) COURSE_TAGS.push(tag);
+      });
+    });
+  }
+
   var PAIR_BY_CHAR = Object.create(null);
   Object.keys(KANA.rows).forEach(function (type) {
     KANA.rows[type].forEach(function (row) {
@@ -424,7 +445,11 @@
     cloudBoard: { mode: 'all', loading: false, error: '', items: [], loadedMode: null, seq: 0 },
     audioCtx: null,
     trace: null,
-    traceReady: false
+    traceReady: false,
+    courseLessonId: null,
+    courseQuery: '',
+    courseTag: '全部',
+    vocabReview: null
   };
 
   var speechSupported =
@@ -493,6 +518,11 @@
         stamps: 0
       },
       srs: {},
+      course: {
+        completed: {},
+        lastLessonId: '',
+        quiz: {}
+      },
       prefs: {
         chartScript: 'hira',
         practiceScript: 'hira',
@@ -658,21 +688,66 @@
       if (parsed.srs && typeof parsed.srs === 'object') {
         Object.keys(parsed.srs).forEach(function (id) {
           var info = parsed.srs[id];
-          if (!BY_ID[id] || !info || typeof info !== 'object') return;
+          if (!info || typeof info !== 'object') return;
+          var isVocab = id.indexOf('v:') === 0;
+          var vocab = isVocab ? courseVocabItemByKey(id) : null;
+          if (isVocab ? !vocab : !BY_ID[id]) return;
           var due = Number(info.due);
           if (!isFinite(due) || due <= 0) return;
           var stage = Math.floor(Number(info.stage));
           if (!isFinite(stage) || stage < 0) stage = 0;
           if (stage > SRS_INTERVALS.length - 1) stage = SRS_INTERVALS.length - 1;
           var last = Number(info.last);
-          fresh.srs[id] = {
+          var srsEntry = {
             stage: stage,
             interval: SRS_INTERVALS[stage],
             due: Math.floor(due),
             last: isFinite(last) && last > 0 ? Math.floor(last) : 0,
             lapses: num(info.lapses)
           };
+          if (vocab) {
+            srsEntry.kind = 'vocab';
+            srsEntry.lessonId = vocab.lessonId;
+            srsEntry.index = vocab.index;
+            srsEntry.word = vocab.word;
+            srsEntry.kana = vocab.kana;
+            srsEntry.romaji = vocab.romaji;
+            srsEntry.meaning = vocab.meaning;
+          }
+          fresh.srs[id] = srsEntry;
         });
+      }
+
+      if (parsed.course && typeof parsed.course === 'object') {
+        var courseData = parsed.course;
+        if (courseData.completed && typeof courseData.completed === 'object') {
+          Object.keys(courseData.completed).forEach(function (id) {
+            if (COURSE_BY_ID[id] && courseData.completed[id]) fresh.course.completed[id] = true;
+          });
+        }
+        if (typeof courseData.lastLessonId === 'string' && COURSE_BY_ID[courseData.lastLessonId]) {
+          fresh.course.lastLessonId = courseData.lastLessonId;
+        }
+        if (courseData.quiz && typeof courseData.quiz === 'object') {
+          Object.keys(courseData.quiz).forEach(function (lessonId) {
+            var lesson = COURSE_BY_ID[lessonId];
+            var entry = courseData.quiz[lessonId];
+            if (!lesson || !entry || typeof entry !== 'object') return;
+            var rawAnswers = entry.answers && typeof entry.answers === 'object' ? entry.answers : {};
+            var quizQuestions = courseQuizQuestions(lesson);
+            var answers = {};
+            quizQuestions.forEach(function (question) {
+              var chosen = rawAnswers[question.id];
+              if (
+                typeof chosen === 'number' && isFinite(chosen) && Math.floor(chosen) === chosen &&
+                chosen >= 0 && chosen < question.options.length
+              ) {
+                answers[question.id] = chosen;
+              }
+            });
+            if (Object.keys(answers).length) fresh.course.quiz[lessonId] = { answers: answers };
+          });
+        }
       }
 
       var prefs = parsed.prefs || {};
@@ -836,16 +911,21 @@
   }
 
   function countSrsDue() {
-    return srsDueItems().length;
+    return srsDueItems().length + srsVocabDueItems().length;
   }
 
   function startSrsReview() {
     var due = srsDueItems();
-    if (!due.length) {
-      toast('今天没有到期的复习内容，先去练习新假名吧');
+    if (due.length) {
+      startQuiz('kana2romaji', { srs: true });
       return;
     }
-    startQuiz('kana2romaji', { srs: true });
+    var vocabDue = srsVocabDueItems();
+    if (vocabDue.length) {
+      startVocabReview();
+      return;
+    }
+    toast('今天没有到期的复习内容，先去练习新假名吧');
   }
 
   function goalCardHTML() {
@@ -910,12 +990,21 @@
   function updateSrsBanner() {
     var banner = $('#srs-banner');
     if (!banner) return;
-    var due = countSrsDue();
+    var dueKana = srsDueItems().length;
+    var dueVocab = srsVocabDueItems().length;
+    var due = dueKana + dueVocab;
     banner.hidden = due === 0;
     if (due) {
       var text = $('#srs-banner-text');
       if (text) {
-        text.textContent = '今天有 ' + due + ' 个假名到期，答对后间隔按 1→3→7→14 天递增，答错重置。';
+        if (dueVocab === 0) {
+          text.textContent = '今天有 ' + dueKana + ' 个假名到期，答对后间隔按 1→3→7→14 天递增，答错重置。';
+        } else if (dueKana === 0) {
+          text.textContent = '今天有 ' + dueVocab + ' 个课程词汇到期，自评后间隔按 1→3→7→14 天递增，没记住重置。';
+        } else {
+          text.textContent =
+            '今天有 ' + dueKana + ' 个假名和 ' + dueVocab + ' 个课程词汇到期，答对或记住后间隔按 1→3→7→14 天递增，否则重置。';
+        }
       }
       var button = $('#start-srs');
       if (button) button.textContent = '今日复习（' + due + '）';
@@ -977,6 +1066,897 @@
     };
     if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
     else if (typeof mq.addListener === 'function') mq.addListener(onChange);
+  }
+
+  /* ---------------- Course & vocab SRS ---------------- */
+
+  function courseLessonById(id) {
+    return id && COURSE_BY_ID[id] ? COURSE_BY_ID[id] : null;
+  }
+
+  function courseLessonPos(id) {
+    for (var i = 0; i < COURSE_LESSONS.length; i += 1) {
+      if (COURSE_LESSONS[i].id === id) return i;
+    }
+    return -1;
+  }
+
+  function courseSibling(id, delta) {
+    var pos = courseLessonPos(id);
+    if (pos === -1) return null;
+    return COURSE_LESSONS[pos + delta] || null;
+  }
+
+  function courseVocabList(lesson) {
+    var out = [];
+    if (!lesson || !Array.isArray(lesson.blocks)) return out;
+    var flat = 0;
+    lesson.blocks.forEach(function (block) {
+      if (!block || block.type !== 'vocab' || !Array.isArray(block.items)) return;
+      block.items.forEach(function (item) {
+        var index = flat;
+        flat += 1;
+        if (!item || typeof item !== 'object') return;
+        out.push({
+          key: 'v:' + lesson.id + ':' + index,
+          index: index,
+          lessonId: lesson.id,
+          lessonTitle: lesson.title || '',
+          word: String(item.word || ''),
+          kana: String(item.kana || ''),
+          romaji: String(item.romaji || ''),
+          meaning: String(item.meaning || '')
+        });
+      });
+    });
+    return out;
+  }
+
+  function courseVocabItemByKey(key) {
+    if (typeof key !== 'string' || key.indexOf('v:') !== 0) return null;
+    var rest = key.slice(2);
+    var sep = rest.lastIndexOf(':');
+    if (sep <= 0) return null;
+    var lessonId = rest.slice(0, sep);
+    var index = Number(rest.slice(sep + 1));
+    var lesson = courseLessonById(lessonId);
+    if (!lesson || !isFinite(index) || Math.floor(index) !== index || index < 0) return null;
+    var list = courseVocabList(lesson);
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].index === index) return list[i];
+    }
+    return null;
+  }
+
+  function courseQuizQuestions(lesson) {
+    var out = [];
+    if (!lesson || !Array.isArray(lesson.blocks)) return out;
+    lesson.blocks.forEach(function (block) {
+      if (!block || block.type !== 'quiz' || !Array.isArray(block.questions)) return;
+      block.questions.forEach(function (question) {
+        if (!question || typeof question !== 'object') return;
+        out.push({
+          id: question.id,
+          prompt: question.prompt || '',
+          options: Array.isArray(question.options) ? question.options.slice() : [],
+          answer: typeof question.answer === 'number' ? question.answer : -1,
+          explanation: question.explanation || ''
+        });
+      });
+    });
+    return out;
+  }
+
+  function courseQuizAnswers(lessonId) {
+    var quiz = store.course && store.course.quiz && store.course.quiz[lessonId];
+    return quiz && quiz.answers && typeof quiz.answers === 'object' ? quiz.answers : {};
+  }
+
+  function courseQuizSummary(lesson) {
+    var questions = courseQuizQuestions(lesson);
+    var answers = courseQuizAnswers(lesson ? lesson.id : '');
+    var answered = 0;
+    var correct = 0;
+    questions.forEach(function (question) {
+      var chosen = answers[question.id];
+      if (typeof chosen === 'number') {
+        answered += 1;
+        if (chosen === question.answer) correct += 1;
+      }
+    });
+    return {
+      total: questions.length,
+      answered: answered,
+      correct: correct,
+      finished: questions.length > 0 && answered >= questions.length
+    };
+  }
+
+  function courseLessonCompleted(id) {
+    return !!(store.course && store.course.completed && store.course.completed[id]);
+  }
+
+  function courseContinueTarget() {
+    if (!COURSE_LESSONS.length) return null;
+    var last = store.course && store.course.lastLessonId ? courseLessonById(store.course.lastLessonId) : null;
+    if (last && !courseLessonCompleted(last.id)) return last;
+    for (var i = 0; i < COURSE_LESSONS.length; i += 1) {
+      if (!courseLessonCompleted(COURSE_LESSONS[i].id)) return COURSE_LESSONS[i];
+    }
+    if (last) return last;
+    return COURSE_LESSONS[0];
+  }
+
+  function srsVocabDueItems(nowMs) {
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    if (!store.srs || typeof store.srs !== 'object') return [];
+    return Object.keys(store.srs)
+      .map(function (key) {
+        if (key.indexOf('v:') !== 0) return null;
+        var info = store.srs[key];
+        var item = courseVocabItemByKey(key);
+        if (!item || !info || typeof info.due !== 'number' || info.due > now) return null;
+        return { key: key, info: info, item: item };
+      })
+      .filter(Boolean)
+      .sort(function (a, b) {
+        return a.info.due - b.info.due || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+      });
+  }
+
+  function srsVocabRecord(key, correct) {
+    var item = courseVocabItemByKey(key);
+    if (!item) return;
+    if (!store.srs || typeof store.srs !== 'object') store.srs = {};
+    var previous = store.srs[key];
+    var now = Date.now();
+    var stage;
+    if (correct) {
+      stage = previous ? Math.min(num(previous.stage) + 1, SRS_INTERVALS.length - 1) : 0;
+    } else {
+      stage = 0;
+    }
+    store.srs[key] = {
+      kind: 'vocab',
+      lessonId: item.lessonId,
+      index: item.index,
+      word: item.word,
+      kana: item.kana,
+      romaji: item.romaji,
+      meaning: item.meaning,
+      stage: stage,
+      interval: SRS_INTERVALS[stage],
+      due: now + SRS_INTERVALS[stage] * SRS_DAY_MS,
+      last: now,
+      lapses: correct ? (previous ? num(previous.lapses) : 0) : (previous ? num(previous.lapses) + 1 : 1)
+    };
+  }
+
+  function addVocabToSrs(key) {
+    var item = courseVocabItemByKey(key);
+    if (!item) return false;
+    if (store.srs && store.srs[key]) {
+      toast('这个词已经在复习队列里了');
+      return false;
+    }
+    if (!store.srs || typeof store.srs !== 'object') store.srs = {};
+    store.srs[key] = {
+      kind: 'vocab',
+      lessonId: item.lessonId,
+      index: item.index,
+      word: item.word,
+      kana: item.kana,
+      romaji: item.romaji,
+      meaning: item.meaning,
+      stage: 0,
+      interval: SRS_INTERVALS[0],
+      due: Date.now(),
+      last: 0,
+      lapses: 0
+    };
+    saveStore();
+    refreshGoalUI();
+    toast('已加入复习：' + item.kana + '（' + item.romaji + '）');
+    return true;
+  }
+
+  function startVocabReview() {
+    var due = srsVocabDueItems();
+    if (!due.length) {
+      toast('今天没有到期的复习内容，先去练习新假名吧');
+      return;
+    }
+    app.vocabReview = {
+      queue: due,
+      index: 0,
+      revealed: false,
+      remembered: 0,
+      finished: false
+    };
+    app.practiceScreen = 'vocab';
+    renderVocabReview();
+    switchView('practice', true);
+    syncPracticeScreen();
+    scrollToScreen('#vocab-review-screen');
+  }
+
+  function renderVocabReview() {
+    var review = app.vocabReview;
+    var screen = $('#vocab-review-screen');
+    if (!screen || !review) return;
+    if (review.finished) {
+      var total = review.queue.length;
+      var pct = total ? Math.round((review.remembered / total) * 100) : 100;
+      screen.innerHTML =
+        '<div class="vocab-review-wrap">' +
+        '<div class="quiz-card vocab-review-card">' +
+        '<div class="result" id="vocab-review-result">' +
+        '<div class="result-ring" style="--pct:' + pct + '">' +
+        '<div class="result-ring-inner"><strong>' + review.remembered + ' / ' + total + '</strong><span>记住了</span></div>' +
+        '</div>' +
+        '<h2>今日词汇复习完成</h2>' +
+        '<p class="result-sub">记住了 ' + review.remembered + ' 个，没记住 ' + (total - review.remembered) +
+        ' 个；没记住的词会在 1 天后再次到期。</p>' +
+        '<div class="result-actions" style="margin-top:18px">' +
+        '<button type="button" class="btn btn-primary" id="vocab-review-back">返回练习</button>' +
+        '</div>' +
+        '</div></div></div>';
+      return;
+    }
+    var current = review.queue[review.index];
+    var item = current ? current.item : null;
+    if (!item) {
+      review.finished = true;
+      renderVocabReview();
+      return;
+    }
+    var totalItems = review.queue.length;
+    var progress = Math.round((review.index / totalItems) * 100);
+    var revealed = !!review.revealed;
+    screen.innerHTML =
+      '<div class="vocab-review-wrap">' +
+      '<div class="quiz-card vocab-review-card">' +
+      '<div class="quiz-top">' +
+      '<button type="button" class="icon-btn" id="vocab-review-exit" aria-label="退出词汇复习">' + ICON.back + '</button>' +
+      '<div class="quiz-progress-info"><strong>今日复习 · 课程词汇</strong><span>第 ' + (review.index + 1) + ' / ' + totalItems + ' 个</span></div>' +
+      '<div class="quiz-score">记住了 <b>' + review.remembered + '</b> / ' + totalItems + '</div>' +
+      '</div>' +
+      '<div class="progress-track"><div class="progress-bar" style="width:' + progress + '%"></div></div>' +
+      '<div class="vocab-review-card-body" data-tutor-ref="课程词汇">' +
+      '<span class="vocab-review-tag">来自《' + esc(item.lessonTitle) + '》</span>' +
+      '<div class="vocab-review-word">' + esc(item.word) + '</div>' +
+      '<div class="vocab-review-kana">' + esc(item.kana) + '</div>' +
+      '<div class="vocab-review-answer"' + (revealed ? '' : ' hidden') + '>' +
+      '<div class="vocab-review-romaji">' + esc(item.romaji) + '</div>' +
+      '<div class="vocab-review-meaning">' + esc(item.meaning) + '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="vocab-review-actions">' +
+      (revealed
+        ? '<button type="button" class="btn btn-ghost" id="vocab-review-forgot">✗ 没记住 <span class="kbd">1</span></button>' +
+          '<button type="button" class="btn btn-primary" id="vocab-review-known">✓ 记住了 <span class="kbd">2</span></button>'
+        : '<button type="button" class="btn btn-primary" id="vocab-review-reveal">显示答案</button>') +
+      '</div>' +
+      '<p class="vocab-review-tip">先回想这个单词的读音和意思，再显示答案自评；记住了下次间隔递增，没记住会重置为 1 天后。</p>' +
+      '</div></div>';
+  }
+
+  function gradeVocabReview(remembered) {
+    var review = app.vocabReview;
+    if (!review || review.finished || !review.revealed) return;
+    var current = review.queue[review.index];
+    if (!current) return;
+    srsVocabRecord(current.key, remembered);
+    recordDailyAnswer(remembered);
+    if (store.stats) {
+      store.stats.total += 1;
+      if (remembered) store.stats.correct += 1;
+    }
+    if (remembered) review.remembered += 1;
+    playTone(remembered ? 'default' : 'wrong');
+    review.index += 1;
+    review.revealed = false;
+    if (review.index >= review.queue.length) {
+      review.finished = true;
+      playTone('finish');
+    }
+    saveStore();
+    renderVocabReview();
+    refreshGoalUI();
+    renderPracticeSettings();
+    scrollToScreen('#vocab-review-screen');
+  }
+
+  function exitVocabReview() {
+    app.vocabReview = null;
+    app.practiceScreen = 'setup';
+    syncPracticeScreen();
+    renderPracticeSettings();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function onVocabReviewClick(event) {
+    if (!event.target || !event.target.closest) return;
+    if (event.target.closest('#vocab-review-exit') || event.target.closest('#vocab-review-back')) {
+      exitVocabReview();
+      return;
+    }
+    if (event.target.closest('#vocab-review-reveal')) {
+      if (app.vocabReview && !app.vocabReview.finished) {
+        app.vocabReview.revealed = true;
+        renderVocabReview();
+      }
+      return;
+    }
+    if (event.target.closest('#vocab-review-known')) {
+      gradeVocabReview(true);
+      return;
+    }
+    if (event.target.closest('#vocab-review-forgot')) {
+      gradeVocabReview(false);
+      return;
+    }
+  }
+
+  function scrollToCourseEl(el) {
+    if (!el) return;
+    var header = $('.site-header');
+    var offset = header ? header.getBoundingClientRect().height + 14 : 88;
+    var top = el.getBoundingClientRect().top + window.pageYOffset - offset;
+    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
+
+  function filteredCourseLessons() {
+    var query = String(app.courseQuery || '').trim().toLowerCase();
+    var tag = app.courseTag || '全部';
+    return COURSE_LESSONS.filter(function (lesson) {
+      var tags = Array.isArray(lesson.tags) ? lesson.tags : [];
+      if (tag !== '全部' && tags.indexOf(tag) === -1) return false;
+      if (!query) return true;
+      var haystack = [lesson.title || '', lesson.summary || '', lesson.id || '', tags.join(' ')].join(' ').toLowerCase();
+      if (haystack.indexOf(query) !== -1) return true;
+      var extra = '';
+      (Array.isArray(lesson.blocks) ? lesson.blocks : []).forEach(function (block) {
+        if (!block || typeof block !== 'object') return;
+        extra += ' ' + (block.title || '');
+        if (Array.isArray(block.paragraphs)) extra += ' ' + block.paragraphs.join(' ');
+        if (Array.isArray(block.items)) {
+          block.items.forEach(function (item) {
+            if (!item || typeof item !== 'object') return;
+            extra +=
+              ' ' + (item.ja || '') + ' ' + (item.word || '') + ' ' + (item.zh || '') + ' ' +
+              (item.meaning || '') + ' ' + (item.text || '') + ' ' + (item.note || '');
+          });
+        }
+        if (Array.isArray(block.questions)) {
+          block.questions.forEach(function (question) {
+            if (question && typeof question === 'object') extra += ' ' + (question.prompt || '');
+          });
+        }
+      });
+      return extra.toLowerCase().indexOf(query) !== -1;
+    });
+  }
+
+  function courseLessonCardHTML(lesson) {
+    var completed = courseLessonCompleted(lesson.id);
+    var quiz = courseQuizSummary(lesson);
+    var tags = (Array.isArray(lesson.tags) ? lesson.tags : []).map(function (tag) {
+      return '<span class="course-tag">' + esc(tag) + '</span>';
+    }).join('');
+    var lastRead = !!(store.course && store.course.lastLessonId === lesson.id && !completed);
+    var statusText = completed ? '✓ 已完成' : lastRead ? '学习中' : '未完成';
+    return (
+      '<button type="button" class="course-card' + (completed ? ' is-done' : '') + '" data-course-lesson-id="' +
+      escAttr(lesson.id) + '" data-tutor-ref="课程课时">' +
+      '<span class="course-card-top">' +
+      '<span class="course-card-no">第 ' + esc(String(lesson.order)) + ' 课</span>' +
+      '<span class="course-status' + (completed ? ' is-done' : '') + '">' + statusText + '</span>' +
+      '</span>' +
+      '<span class="course-card-title">' + esc(lesson.title) + '</span>' +
+      '<span class="course-card-summary">' + esc(lesson.summary) + '</span>' +
+      '<span class="course-card-tags">' + tags + '</span>' +
+      '<span class="course-card-foot">' +
+      '<span class="course-card-date">' + esc(lesson.date) + '</span>' +
+      '<span class="course-card-quiz">小测 ' + quiz.total + ' 题' +
+      (quiz.answered ? ' · 已答 ' + quiz.answered + ' · 答对 ' + quiz.correct : '') + '</span>' +
+      '</span>' +
+      '</button>'
+    );
+  }
+
+  function updateCourseList() {
+    var listEl = $('#course-list');
+    if (!listEl) return;
+    var list = filteredCourseLessons();
+    var countEl = $('#course-list-count');
+    if (countEl) countEl.textContent = '显示 ' + list.length + ' / ' + COURSE_LESSONS.length + ' 节';
+    if (!list.length) {
+      listEl.innerHTML =
+        '<div class="empty-state course-empty"><strong>没有找到匹配的课时</strong>换个关键词或标签试试。</div>';
+      return;
+    }
+    listEl.innerHTML = list.map(courseLessonCardHTML).join('');
+  }
+
+  function renderCourseCatalog() {
+    var total = COURSE_LESSONS.length;
+    var completedCount = COURSE_LESSONS.filter(function (lesson) {
+      return courseLessonCompleted(lesson.id);
+    }).length;
+    var pct = total ? Math.round((completedCount / total) * 100) : 0;
+    var next = courseContinueTarget();
+    var tagsHTML = ['全部'].concat(COURSE_TAGS).map(function (tag) {
+      var active = (app.courseTag || '全部') === tag;
+      return (
+        '<button type="button" class="filter-chip' + (active ? ' is-active' : '') + '" data-course-tag="' +
+        escAttr(tag) + '" aria-pressed="' + active + '">' + esc(tag) + '</button>'
+      );
+    }).join('');
+    $('#course-app').innerHTML =
+      '<div class="course-wrap">' +
+      '<section class="panel course-hero" id="course-catalog-head" data-tutor-ref="课程目录">' +
+      '<div class="course-hero-copy">' +
+      '<p class="eyebrow">COURSE · ' + esc(COURSE.level || '入门') + '</p>' +
+      '<h1>' + esc(COURSE.title || '日语入门课') + '</h1>' +
+      '<p class="course-subtitle">' + esc(COURSE.subtitle || '') + '</p>' +
+      '<p class="course-description">' + esc(COURSE.description || '') + '</p>' +
+      '<div class="course-meta">' +
+      '<span>共 <b>' + total + '</b> 节课时</span>' +
+      '<span>已完成 <b>' + completedCount + '</b> / ' + total + '</span>' +
+      '<span>更新于 ' + esc(COURSE.updated || '') + '</span>' +
+      '</div>' +
+      '<div class="course-progress">' +
+      '<div class="course-progress-track" role="progressbar" aria-label="课程完成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><i style="width:' + pct + '%"></i></div>' +
+      '<span>' + pct + '%</span>' +
+      '</div>' +
+      '<div class="course-hero-actions">' +
+      (next
+        ? '<button type="button" class="btn btn-primary course-continue" id="course-continue" data-course-continue="' +
+          escAttr(next.id) + '">继续学习：' + esc(next.title) + '</button>'
+        : '') +
+      '</div>' +
+      '</div>' +
+      '</section>' +
+      '<div class="course-toolbar">' +
+      '<label class="course-search-box" for="course-search">' +
+      '<span class="course-search-icon" aria-hidden="true">⌕</span>' +
+      '<input type="search" id="course-search" placeholder="搜索课时、标签或内容…" value="' + escAttr(app.courseQuery || '') +
+      '" autocomplete="off" spellcheck="false" aria-label="搜索课时">' +
+      '</label>' +
+      '<div class="course-tags" role="group" aria-label="按标签筛选课时">' + tagsHTML + '</div>' +
+      '</div>' +
+      '<div class="course-list-head"><strong>课程目录</strong><span id="course-list-count"></span></div>' +
+      '<div class="course-grid" id="course-list"></div>' +
+      '</div>';
+    updateCourseList();
+  }
+
+  function courseBlockTextHTML(block) {
+    var paragraphs = (Array.isArray(block.paragraphs) ? block.paragraphs : []).map(function (paragraph) {
+      return '<p class="course-paragraph">' + esc(paragraph) + '</p>';
+    }).join('');
+    return (
+      '<section class="course-block course-block-text" data-block-type="text" data-block-id="' + escAttr(block.id || '') + '">' +
+      '<h2 class="course-block-title">' + esc(block.title) + '</h2>' +
+      '<div class="course-block-body" data-tutor-ref="课程讲解">' + paragraphs + '</div>' +
+      '</section>'
+    );
+  }
+
+  function courseBlockExamplesHTML(block) {
+    var items = (Array.isArray(block.items) ? block.items : []).map(function (item) {
+      return (
+        '<article class="course-example">' +
+        '<div class="course-example-body" data-tutor-ref="课程例句">' +
+        '<p class="course-example-ja">' + esc(item.ja) + '</p>' +
+        '<p class="course-example-kana">' + esc(item.kana) + '</p>' +
+        '<p class="course-example-romaji">' + esc(item.romaji) + '</p>' +
+        '<p class="course-example-zh">' + esc(item.zh) + '</p>' +
+        (item.note ? '<p class="course-example-note">' + esc(item.note) + '</p>' : '') +
+        '</div>' +
+        '<div class="course-example-actions">' +
+        '<button type="button" class="btn btn-soft btn-xs course-speak" data-course-speak="' + escAttr(item.ja) +
+        '" aria-label="朗读例句 ' + escAttr(item.ja) + '">' +
+        '<span class="course-speak-icon" aria-hidden="true">' + ICON.speakerSmall + '</span>朗读</button>' +
+        '</div>' +
+        '</article>'
+      );
+    }).join('');
+    return (
+      '<section class="course-block course-block-examples" data-block-type="examples" data-block-id="' + escAttr(block.id || '') + '">' +
+      '<h2 class="course-block-title">' + esc(block.title) + '</h2>' +
+      '<div class="course-example-list">' + items + '</div>' +
+      '<p class="course-speech-hint">点击「朗读」使用浏览器内置日语语音合成（ja-JP），音色取决于设备；不支持时会给出降级提示。</p>' +
+      '</section>'
+    );
+  }
+
+  function courseBlockVocabHTML(block, lesson, startIndex) {
+    var items = Array.isArray(block.items) ? block.items : [];
+    var itemsHTML = items.map(function (item, offset) {
+      var index = startIndex + offset;
+      var key = 'v:' + lesson.id + ':' + index;
+      var inSrs = !!(store.srs && store.srs[key]);
+      return (
+        '<div class="course-vocab-item">' +
+        '<div class="course-vocab-main" data-tutor-ref="课程词汇">' +
+        '<span class="course-vocab-word">' + esc(item.word) + '</span>' +
+        '<span class="course-vocab-kana">' + esc(item.kana) + '</span>' +
+        '<span class="course-vocab-romaji">' + esc(item.romaji) + '</span>' +
+        '<span class="course-vocab-meaning">' + esc(item.meaning) + '</span>' +
+        '</div>' +
+        '<button type="button" class="btn btn-soft btn-xs course-vocab-add' + (inSrs ? ' is-added' : '') + '" data-course-vocab="' +
+        escAttr(key) + '"' + (inSrs ? ' disabled' : '') + '>' + (inSrs ? '已在复习队列' : '加入复习') + '</button>' +
+        '</div>'
+      );
+    }).join('');
+    return (
+      '<section class="course-block course-block-vocab" data-block-type="vocab" data-block-id="' + escAttr(block.id || '') + '">' +
+      '<h2 class="course-block-title">' + esc(block.title) + '</h2>' +
+      '<div class="course-vocab-grid">' + itemsHTML + '</div>' +
+      '</section>'
+    );
+  }
+
+  function courseBlockPitfallsHTML(block) {
+    var items = (Array.isArray(block.items) ? block.items : []).map(function (item) {
+      return (
+        '<li class="course-pitfall" data-tutor-ref="易错点">' +
+        '<strong>' + esc(item.title) + '</strong>' +
+        '<span>' + esc(item.text) + '</span>' +
+        '</li>'
+      );
+    }).join('');
+    return (
+      '<section class="course-block course-block-pitfalls" data-block-type="pitfalls" data-block-id="' + escAttr(block.id || '') + '">' +
+      '<h2 class="course-block-title">' + esc(block.title) + '</h2>' +
+      '<ul class="course-pitfall-list">' + items + '</ul>' +
+      '</section>'
+    );
+  }
+
+  function courseBlockQuizHTML(block, lesson, startIndex) {
+    var questions = Array.isArray(block.questions) ? block.questions : [];
+    var answers = courseQuizAnswers(lesson.id);
+    var itemsHTML = questions.map(function (question, offset) {
+      var number = startIndex + offset + 1;
+      var chosen = answers[question.id];
+      var answered = typeof chosen === 'number';
+      var correct = answered && chosen === question.answer;
+      var options = Array.isArray(question.options) ? question.options : [];
+      var optionsHTML = options.map(function (option, optIndex) {
+        var cls = 'course-quiz-option';
+        if (answered) {
+          if (optIndex === question.answer) cls += ' is-correct';
+          else if (optIndex === chosen) cls += ' is-wrong';
+          else cls += ' is-dimmed';
+        }
+        return (
+          '<button type="button" class="' + cls + '" data-quiz-option="' + escAttr(question.id + ':' + optIndex) + '"' +
+          (answered ? ' disabled' : '') + '>' +
+          '<span class="course-quiz-key">' + String.fromCharCode(65 + optIndex) + '</span>' +
+          '<span class="course-quiz-option-text">' + esc(option) + '</span>' +
+          '</button>'
+        );
+      }).join('');
+      var feedbackHTML = '';
+      if (answered) {
+        var answerText = options[question.answer] || '';
+        feedbackHTML =
+          '<div class="course-question-feedback ' + (correct ? 'is-correct' : 'is-wrong') + '" role="status" data-tutor-ref="小测解析">' +
+          '<strong>' + (correct ? '✓ 答对了！' : '✕ 正确答案：' + esc(answerText)) + '</strong>' +
+          '<p>' + esc(question.explanation) + '</p>' +
+          '</div>';
+      }
+      return (
+        '<div class="course-quiz-item' + (answered ? ' is-answered' : '') + '" data-quiz-qid="' + escAttr(question.id) +
+        '" data-tutor-ref="课程小测">' +
+        '<div class="course-quiz-head">' +
+        '<span class="course-quiz-no">第 ' + number + ' 题</span>' +
+        (answered
+          ? '<span class="course-quiz-state ' + (correct ? 'is-correct' : 'is-wrong') + '">' + (correct ? '回答正确' : '回答错误') + '</span>'
+          : '') +
+        '</div>' +
+        '<p class="course-quiz-prompt">' + esc(question.prompt) + '</p>' +
+        '<div class="course-quiz-options">' + optionsHTML + '</div>' +
+        feedbackHTML +
+        '</div>'
+      );
+    }).join('');
+
+    var summary = courseQuizSummary(lesson);
+    var resultHTML = '';
+    if (summary.total > 0 && summary.finished) {
+      var accuracy = Math.round((summary.correct / summary.total) * 100);
+      var nextLesson = courseSibling(lesson.id, 1);
+      resultHTML =
+        '<div class="course-quiz-result" id="course-quiz-result" data-tutor-ref="小测结果">' +
+        '<div class="course-quiz-result-head"><strong>小测完成</strong><span>' + summary.correct + ' / ' + summary.total +
+        ' 题正确 · ' + accuracy + '%</span></div>' +
+        '<div class="course-quiz-result-bar"><i style="width:' + accuracy + '%"></i></div>' +
+        '<p>' +
+        (accuracy === 100 ? '全部答对，太棒了！' : accuracy >= 60 ? '已经掌握大部分内容，回看错题解析再巩固一下。' : '建议回看讲解、例句和易错点，再做一次小测。') +
+        '</p>' +
+        '<div class="course-quiz-result-actions">' +
+        '<button type="button" class="btn btn-soft btn-xs" id="course-quiz-retry">再做一次</button>' +
+        (nextLesson
+          ? '<button type="button" class="btn btn-primary btn-xs" id="course-quiz-next" data-course-open="' + escAttr(nextLesson.id) + '">下一课</button>'
+          : '') +
+        '<button type="button" class="btn btn-ghost btn-xs" data-course-back="1">返回课程目录</button>' +
+        '</div>' +
+        '</div>';
+    }
+
+    return (
+      '<section class="course-block course-block-quiz" data-block-type="quiz" data-block-id="' + escAttr(block.id || '') + '">' +
+      '<h2 class="course-block-title">' + esc(block.title) + '</h2>' +
+      '<div class="course-quiz-list">' + itemsHTML + '</div>' +
+      resultHTML +
+      '</section>'
+    );
+  }
+
+  function renderCourseLesson(lesson) {
+    var prev = courseSibling(lesson.id, -1);
+    var next = courseSibling(lesson.id, 1);
+    var completed = courseLessonCompleted(lesson.id);
+    var tagsHTML = (Array.isArray(lesson.tags) ? lesson.tags : []).map(function (tag) {
+      return '<span class="course-tag">' + esc(tag) + '</span>';
+    }).join('');
+    var vocabCursor = 0;
+    var quizCursor = 0;
+    var blocksHTML = (Array.isArray(lesson.blocks) ? lesson.blocks : []).map(function (block) {
+      if (!block || typeof block !== 'object') return '';
+      if (block.type === 'text') return courseBlockTextHTML(block);
+      if (block.type === 'examples') return courseBlockExamplesHTML(block);
+      if (block.type === 'vocab') {
+        var vocabHTML = courseBlockVocabHTML(block, lesson, vocabCursor);
+        vocabCursor += Array.isArray(block.items) ? block.items.length : 0;
+        return vocabHTML;
+      }
+      if (block.type === 'pitfalls') return courseBlockPitfallsHTML(block);
+      if (block.type === 'quiz') {
+        var quizHTML = courseBlockQuizHTML(block, lesson, quizCursor);
+        quizCursor += Array.isArray(block.questions) ? block.questions.length : 0;
+        return quizHTML;
+      }
+      return '';
+    }).join('');
+    var quizSummary = courseQuizSummary(lesson);
+    $('#course-app').innerHTML =
+      '<div class="course-wrap course-detail">' +
+      '<div class="course-detail-top">' +
+      '<button type="button" class="btn btn-ghost btn-sm course-back" id="course-back" data-course-back="1">' +
+      ICON.back + '<span>返回课程目录</span></button>' +
+      '<span class="course-detail-course">' + esc(COURSE ? COURSE.title : '') + '</span>' +
+      '</div>' +
+      '<div class="quiz-card course-lesson-card">' +
+      '<header class="course-lesson-head" data-tutor-ref="课程课时">' +
+      '<div class="course-lesson-head-top">' +
+      '<span class="course-lesson-order">第 ' + esc(String(lesson.order)) + ' / ' + COURSE_LESSONS.length + ' 课</span>' +
+      '<span class="course-status' + (completed ? ' is-done' : '') + '" id="course-lesson-status">' +
+      (completed ? '✓ 已完成' : '未完成') + '</span>' +
+      '</div>' +
+      '<h1 class="course-lesson-title">' + esc(lesson.title) + '</h1>' +
+      '<p class="course-lesson-meta"><span>' + esc(lesson.date) + '</span><span class="course-card-tags">' + tagsHTML + '</span></p>' +
+      '<p class="course-lesson-summary">' + esc(lesson.summary) + '</p>' +
+      '<p class="course-lesson-progress-note">小测进度：已答 ' + quizSummary.answered + ' / ' + quizSummary.total + ' 题' +
+      (quizSummary.answered ? '，答对 ' + quizSummary.correct + ' 题' : '') + ' · 作答计入每日目标</p>' +
+      '</header>' +
+      '<div class="course-blocks" id="course-blocks">' + blocksHTML + '</div>' +
+      '<footer class="course-lesson-footer">' +
+      '<div class="course-lesson-nav">' +
+      (prev
+        ? '<button type="button" class="btn btn-ghost course-nav-btn" id="course-prev" data-course-open="' + escAttr(prev.id) +
+          '">← 上一课<span>' + esc(prev.title) + '</span></button>'
+        : '<button type="button" class="btn btn-ghost course-nav-btn" id="course-prev" disabled>← 上一课</button>') +
+      (next
+        ? '<button type="button" class="btn btn-ghost course-nav-btn" id="course-next" data-course-open="' + escAttr(next.id) +
+          '"><span>' + esc(next.title) + '</span>下一课 →</button>'
+        : '<button type="button" class="btn btn-ghost course-nav-btn" id="course-next" disabled>下一课 →</button>') +
+      '</div>' +
+      '<div class="course-lesson-complete">' +
+      '<button type="button" class="btn ' + (completed ? 'btn-soft' : 'btn-primary') + '" id="course-complete" aria-pressed="' +
+      (completed ? 'true' : 'false') + '">' + (completed ? '已完成本课（点击取消）' : '学完本课') + '</button>' +
+      '</div>' +
+      '</footer>' +
+      '</div>' +
+      '</div>';
+  }
+
+  function renderCourse() {
+    var root = $('#course-app');
+    if (!root) return;
+    if (!COURSE || !COURSE_LESSONS.length) {
+      app.courseLessonId = null;
+      root.innerHTML =
+        '<div class="empty-state course-empty"><strong>课程内容暂未加载</strong>请先运行 python3 tools/build_content.py 生成 js/content.js。</div>';
+      return;
+    }
+    if (app.courseLessonId && COURSE_BY_ID[app.courseLessonId]) {
+      renderCourseLesson(COURSE_BY_ID[app.courseLessonId]);
+    } else {
+      app.courseLessonId = null;
+      renderCourseCatalog();
+    }
+  }
+
+  function openCourseLesson(id) {
+    var lesson = courseLessonById(id);
+    if (!lesson) return;
+    app.courseLessonId = id;
+    if (!store.course || typeof store.course !== 'object') {
+      store.course = { completed: {}, lastLessonId: '', quiz: {} };
+    }
+    if (!store.course.completed || typeof store.course.completed !== 'object') store.course.completed = {};
+    if (!store.course.quiz || typeof store.course.quiz !== 'object') store.course.quiz = {};
+    if (store.course.lastLessonId !== id) {
+      store.course.lastLessonId = id;
+      saveStore();
+    }
+    renderCourse();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function closeCourseLesson() {
+    app.courseLessonId = null;
+    renderCourse();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function toggleCourseComplete(lessonId) {
+    var lesson = courseLessonById(lessonId);
+    if (!lesson) return;
+    if (!store.course || typeof store.course !== 'object') {
+      store.course = { completed: {}, lastLessonId: '', quiz: {} };
+    }
+    if (!store.course.completed || typeof store.course.completed !== 'object') store.course.completed = {};
+    var nextState = !store.course.completed[lessonId];
+    if (nextState) {
+      store.course.completed[lessonId] = true;
+      store.course.lastLessonId = lessonId;
+    } else {
+      delete store.course.completed[lessonId];
+    }
+    saveStore();
+    renderCourse();
+    toast(nextState ? '已标记本课为学完' : '已取消本课完成标记');
+  }
+
+  function answerCourseQuiz(lessonId, qid, optionIndex) {
+    var lesson = courseLessonById(lessonId);
+    if (!lesson) return;
+    var question = null;
+    var questions = courseQuizQuestions(lesson);
+    for (var i = 0; i < questions.length; i += 1) {
+      if (questions[i].id === qid) {
+        question = questions[i];
+        break;
+      }
+    }
+    if (!question) return;
+    if (!store.course || typeof store.course !== 'object') {
+      store.course = { completed: {}, lastLessonId: '', quiz: {} };
+    }
+    if (!store.course.quiz || typeof store.course.quiz !== 'object') store.course.quiz = {};
+    if (!store.course.quiz[lessonId] || typeof store.course.quiz[lessonId] !== 'object') {
+      store.course.quiz[lessonId] = { answers: {} };
+    }
+    if (!store.course.quiz[lessonId].answers || typeof store.course.quiz[lessonId].answers !== 'object') {
+      store.course.quiz[lessonId].answers = {};
+    }
+    var answers = store.course.quiz[lessonId].answers;
+    if (typeof answers[qid] === 'number') return;
+    if (
+      typeof optionIndex !== 'number' || !isFinite(optionIndex) || Math.floor(optionIndex) !== optionIndex ||
+      optionIndex < 0 || optionIndex >= question.options.length
+    ) {
+      return;
+    }
+    var wasFinished = courseQuizSummary(lesson).finished;
+    answers[qid] = optionIndex;
+    var correct = optionIndex === question.answer;
+    recordDailyAnswer(correct);
+    if (store.stats) {
+      store.stats.total += 1;
+      if (correct) store.stats.correct += 1;
+    }
+    saveStore();
+    playTone(correct ? 'default' : 'wrong');
+    var summary = courseQuizSummary(lesson);
+    if (summary.finished && !wasFinished) {
+      playTone('finish');
+      toast('本课小测已完成');
+    }
+    renderCourse();
+    refreshGoalUI();
+    var target = null;
+    if (summary.finished) {
+      target = document.getElementById('course-quiz-result');
+    } else {
+      var items = $$('.course-quiz-item');
+      for (var j = 0; j < items.length; j += 1) {
+        if (items[j].dataset.quizQid === qid) {
+          target = items[j];
+          break;
+        }
+      }
+    }
+    if (target) scrollToCourseEl(target);
+  }
+
+  function retryCourseQuiz(lessonId) {
+    if (store.course && store.course.quiz) delete store.course.quiz[lessonId];
+    saveStore();
+    renderCourse();
+    var quizEl = document.querySelector('.course-block-quiz');
+    if (quizEl) scrollToCourseEl(quizEl);
+  }
+
+  function onCourseClick(event) {
+    if (!event.target || !event.target.closest) return;
+    var continueBtn = event.target.closest('#course-continue, [data-course-continue]');
+    if (continueBtn) {
+      var next = courseContinueTarget();
+      if (next) openCourseLesson(next.id);
+      return;
+    }
+    var tagBtn = event.target.closest('[data-course-tag]');
+    if (tagBtn) {
+      app.courseTag = tagBtn.dataset.courseTag || '全部';
+      renderCourse();
+      return;
+    }
+    var speakBtn = event.target.closest('.course-speak[data-course-speak]');
+    if (speakBtn) {
+      speak(speakBtn.dataset.courseSpeak || '', speakBtn);
+      return;
+    }
+    var vocabBtn = event.target.closest('.course-vocab-add[data-course-vocab]');
+    if (vocabBtn && !vocabBtn.disabled) {
+      var added = addVocabToSrs(vocabBtn.dataset.courseVocab);
+      if (added) renderCourse();
+      return;
+    }
+    var optionBtn = event.target.closest('[data-quiz-option]');
+    if (optionBtn && !optionBtn.disabled) {
+      var parts = String(optionBtn.dataset.quizOption || '').split(':');
+      if (parts.length >= 2 && app.courseLessonId) {
+        var optIndex = parseInt(parts.pop(), 10);
+        var qid = parts.join(':');
+        answerCourseQuiz(app.courseLessonId, qid, optIndex);
+      }
+      return;
+    }
+    if (event.target.closest('#course-quiz-retry')) {
+      if (app.courseLessonId) retryCourseQuiz(app.courseLessonId);
+      return;
+    }
+    if (event.target.closest('#course-complete')) {
+      if (app.courseLessonId) toggleCourseComplete(app.courseLessonId);
+      return;
+    }
+    if (event.target.closest('#course-back') || event.target.closest('[data-course-back]')) {
+      closeCourseLesson();
+      return;
+    }
+    var openBtn = event.target.closest('[data-course-open]');
+    if (openBtn) {
+      openCourseLesson(openBtn.dataset.courseOpen);
+      return;
+    }
+    var card = event.target.closest('.course-card[data-course-lesson-id]');
+    if (card) {
+      openCourseLesson(card.dataset.courseLessonId);
+    }
+  }
+
+  function onCourseInput(event) {
+    if (event.target && event.target.id === 'course-search') {
+      app.courseQuery = event.target.value || '';
+      updateCourseList();
+    }
   }
 
   /* ---------------- Handwriting trace ---------------- */
@@ -1629,6 +2609,9 @@
       renderPracticeSettings();
       syncPracticeScreen();
     }
+    if (view === 'course') {
+      renderCourse();
+    }
     if (view === 'progress') {
       renderProgress();
     }
@@ -1645,6 +2628,7 @@
     var memory = $('#memory-screen');
     var build = $('#build-screen');
     var lesson = $('#lesson-screen');
+    var vocabReview = $('#vocab-review-screen');
     if (head) head.hidden = app.practiceScreen !== 'setup';
     if (setup) setup.hidden = app.practiceScreen !== 'setup';
     if (quiz) quiz.hidden = app.practiceScreen !== 'quiz' && app.practiceScreen !== 'result';
@@ -1652,6 +2636,7 @@
     if (memory) memory.hidden = app.practiceScreen !== 'memory';
     if (build) build.hidden = app.practiceScreen !== 'build';
     if (lesson) lesson.hidden = app.practiceScreen !== 'lesson';
+    if (vocabReview) vocabReview.hidden = app.practiceScreen !== 'vocab';
   }
 
   /* ---------------- Chart ---------------- */
@@ -5136,6 +6121,10 @@
     app.memory = null;
     app.build = null;
     app.lesson = null;
+    app.courseLessonId = null;
+    app.courseQuery = '';
+    app.courseTag = '全部';
+    app.vocabReview = null;
     app.chartRevealed = {};
     app.leaderboardFilter = 'all';
     app.practiceScreen = 'setup';
@@ -5159,6 +6148,7 @@
     syncPracticeScreen();
     if (app.leaderboardScope === 'global') ensureGlobalLeaderboard(true);
     renderProgress();
+    renderCourse();
   }
 
   function cloudRestore() {
@@ -5537,6 +6527,10 @@
     app.memory = null;
     app.build = null;
     app.lesson = null;
+    app.courseLessonId = null;
+    app.courseQuery = '';
+    app.courseTag = '全部';
+    app.vocabReview = null;
     app.trace = null;
     app.chartRevealed = {};
     app.leaderboardFilter = 'all';
@@ -5556,6 +6550,7 @@
     updateSoundUI();
     renderPracticeSettings();
     renderProgress();
+    renderCourse();
     syncPracticeScreen();
     toast('已重置全部学习进度');
   }
@@ -5834,6 +6829,132 @@
     }
   }
 
+  function courseTutorLesson(lesson) {
+    if (!lesson) return null;
+    var answers = courseQuizAnswers(lesson.id);
+    var questions = courseQuizQuestions(lesson);
+    var quizItems = questions.map(function (question, index) {
+      var chosen = typeof answers[question.id] === 'number' ? answers[question.id] : null;
+      return {
+        id: question.id,
+        number: index + 1,
+        prompt: question.prompt,
+        options: question.options.slice(),
+        answer: question.answer,
+        answerText: question.options[question.answer] || '',
+        explanation: question.explanation,
+        chosen: chosen,
+        answered: chosen !== null,
+        correct: chosen !== null && chosen === question.answer
+      };
+    });
+    var activeQuestion = null;
+    for (var i = 0; i < quizItems.length; i += 1) {
+      if (!quizItems[i].answered) {
+        activeQuestion = quizItems[i];
+        break;
+      }
+    }
+    var summary = courseQuizSummary(lesson);
+    var blocks = (Array.isArray(lesson.blocks) ? lesson.blocks : []).map(function (block) {
+      if (!block || typeof block !== 'object') return null;
+      if (block.type === 'text') {
+        return {
+          type: 'text',
+          title: block.title || '',
+          paragraphs: Array.isArray(block.paragraphs) ? block.paragraphs.slice() : []
+        };
+      }
+      if (block.type === 'examples') {
+        return {
+          type: 'examples',
+          title: block.title || '',
+          items: (Array.isArray(block.items) ? block.items : []).map(function (item) {
+            return {
+              ja: item.ja || '',
+              kana: item.kana || '',
+              romaji: item.romaji || '',
+              zh: item.zh || '',
+              note: item.note || ''
+            };
+          })
+        };
+      }
+      if (block.type === 'vocab') {
+        return {
+          type: 'vocab',
+          title: block.title || '',
+          items: (Array.isArray(block.items) ? block.items : []).map(function (item) {
+            return {
+              word: item.word || '',
+              kana: item.kana || '',
+              romaji: item.romaji || '',
+              meaning: item.meaning || ''
+            };
+          })
+        };
+      }
+      if (block.type === 'pitfalls') {
+        return {
+          type: 'pitfalls',
+          title: block.title || '',
+          items: (Array.isArray(block.items) ? block.items : []).map(function (item) {
+            return { title: item.title || '', text: item.text || '' };
+          })
+        };
+      }
+      return { type: block.type || 'unknown', title: block.title || '' };
+    }).filter(Boolean);
+    return {
+      id: lesson.id,
+      order: lesson.order,
+      title: lesson.title,
+      date: lesson.date || '',
+      tags: Array.isArray(lesson.tags) ? lesson.tags.slice() : [],
+      summary: lesson.summary || '',
+      completed: courseLessonCompleted(lesson.id),
+      blocks: blocks,
+      quiz: {
+        total: summary.total,
+        answered: summary.answered,
+        correct: summary.correct,
+        finished: summary.finished,
+        activeQuestion: activeQuestion,
+        questions: quizItems
+      }
+    };
+  }
+
+  function getCourseTutorContext() {
+    if (!COURSE || !COURSE_LESSONS.length) return null;
+    var completedCount = COURSE_LESSONS.filter(function (lesson) {
+      return courseLessonCompleted(lesson.id);
+    }).length;
+    var inCourse = app.view === 'course';
+    var lesson = inCourse && app.courseLessonId ? courseLessonById(app.courseLessonId) : null;
+    return {
+      id: COURSE.id || '',
+      title: COURSE.title || '',
+      subtitle: COURSE.subtitle || '',
+      level: COURSE.level || '',
+      totalLessons: COURSE_LESSONS.length,
+      completedCount: completedCount,
+      view: inCourse ? (lesson ? 'lesson' : 'catalog') : 'other',
+      catalog: COURSE_LESSONS.map(function (item) {
+        return {
+          id: item.id,
+          order: item.order,
+          title: item.title,
+          date: item.date || '',
+          tags: Array.isArray(item.tags) ? item.tags.slice() : [],
+          summary: item.summary || '',
+          completed: courseLessonCompleted(item.id)
+        };
+      }),
+      lesson: courseTutorLesson(lesson)
+    };
+  }
+
   function getTutorContext() {
     var wrongItems = getWrongItems();
     var quiz = app.quiz;
@@ -5942,6 +7063,7 @@
       memory: memory,
       build: build,
       lesson: lesson,
+      course: getCourseTutorContext(),
       modalEntry: modalEntry,
       wrongItems: wrongItems.slice(0, 5).map(function (item) {
         return {
@@ -6088,6 +7210,13 @@
     $('#build-screen').addEventListener('click', onBuildClick);
     $('#lesson-screen').addEventListener('click', onLessonClick);
     $('#lesson-screen').addEventListener('submit', onLessonSubmit);
+    var courseApp = $('#course-app');
+    if (courseApp) {
+      courseApp.addEventListener('click', onCourseClick);
+      courseApp.addEventListener('input', onCourseInput);
+    }
+    var vocabReviewScreen = $('#vocab-review-screen');
+    if (vocabReviewScreen) vocabReviewScreen.addEventListener('click', onVocabReviewClick);
     $('#progress-content').addEventListener('click', onProgressClick);
     $('#progress-content').addEventListener('input', onProgressInput);
     $('#progress-content').addEventListener('submit', onProgressSubmit);
@@ -6157,6 +7286,7 @@
     }),
     buildWords: BUILD_WORDS,
     getSrsDueCount: countSrsDue,
+    getTutorContext: getTutorContext,
     getThemeMode: function () {
       return store.prefs.theme;
     },

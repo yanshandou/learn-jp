@@ -6257,6 +6257,452 @@ def test_mobile(browser):
         context.close()
 
 
+
+# ---------------------------------------------------------------------------
+# 课程与课时
+# ---------------------------------------------------------------------------
+
+COURSE_LESSON_ID = "001-a-row-greetings"
+COURSE_LESSON_TITLE = "第 1 课：あ行与初次见面"
+COURSE_TITLE = "かな帖日语入门课"
+COURSE_QUIZ = [
+    ("q1", ["a", "i", "u", "e"], 0, "「あ」读作 a，是 あ行 的第一个假名。"),
+    ("q2", ["早上好", "谢谢", "初次见面", "再见"], 1, "「ありがとうございます」表示“谢谢”，是礼貌的感谢说法。"),
+    ("q3", ["おはようございます", "ありがとうございます", "はじめまして", "さようなら"], 2, "「はじめまして」用于初次见面，意思是“初次见面，幸会”。"),
+    ("q4", ["ha", "wa", "ba", "pa"], 1, "「は」作提示主题的助词时读作 wa；不作助词时通常读 ha。"),
+    ("q5", ["駅 · 车站", "家 · 房子", "海 · 海", "雨 · 雨"], 0, "「えき」写作「駅」，意思是车站；「いえ」是家，「うみ」是海，「あめ」是雨。"),
+]
+
+
+def test_course(browser):
+    context, page, monitor = new_context(browser)
+    try:
+        wait_tutor_ready(page)
+        nav = page.locator('.nav-btn[data-view="course"]')
+        T.eq(nav.count(), 1, "顶部导航包含「课程」入口")
+        T.eq(nav.inner_text(), "课程", "课程导航按钮文案正确")
+
+        go_view(page, "course")
+        page.wait_for_selector("#course-app .course-hero")
+        T.eq(page.locator("#course-app .course-hero h1").inner_text(), COURSE_TITLE, "课程目录显示课程标题")
+        T.check("从 あ行 开始" in page.locator(".course-subtitle").inner_text(), "课程目录显示副标题")
+        T.check("原创入门课程" in page.locator(".course-description").inner_text(), "课程目录显示课程简介")
+        meta_text = page.locator(".course-meta").inner_text()
+        T.check("共 1 节课时" in meta_text and "已完成 0 / 1" in meta_text and "更新于 2026-12-16" in meta_text, "课程元信息包含课时数、完成数与更新时间")
+        T.check("0%" in page.locator(".course-progress").inner_text(), "初始课程进度为 0%")
+        continue_btn = page.locator("#course-continue")
+        T.check(continue_btn.is_visible(), "课程目录显示「继续学习」入口")
+        T.check("继续学习：" in continue_btn.inner_text() and COURSE_LESSON_TITLE in continue_btn.inner_text(), "继续学习按钮指向首节课时")
+        T.eq(continue_btn.get_attribute("data-course-continue"), COURSE_LESSON_ID, "继续学习按钮带课时 id")
+        T.eq(page.locator("#course-search").count(), 1, "课程目录提供搜索框")
+        T.eq(page.locator("[data-course-tag]").all_inner_texts(), ["全部", "五十音", "あ行", "问候"], "课程目录提供标签筛选")
+        T.eq(page.locator('[data-course-tag="全部"]').get_attribute("aria-pressed"), "true", "默认选中「全部」标签")
+        T.eq(page.locator(".course-card").count(), 1, "课程目录显示 1 张课时卡片")
+        card = page.locator(".course-card")
+        T.eq(card.get_attribute("data-course-lesson-id"), COURSE_LESSON_ID, "课时卡片带课时 id")
+        card_text = card.inner_text()
+        for token in ["第 1 课", COURSE_LESSON_TITLE, "认读 あ行", "五十音", "あ行", "问候", "2026-12-16", "未完成", "小测 5 题"]:
+            T.check(token in card_text, "课时卡片包含字段：%s" % token)
+        T.eq(page.locator(".course-card .course-tag").count(), 3, "课时卡片显示 3 个标签")
+
+        page.click('[data-course-tag="あ行"]')
+        T.eq(page.locator(".course-card").count(), 1, "按标签筛选保留匹配课时")
+        T.eq(page.locator('[data-course-tag="あ行"]').get_attribute("aria-pressed"), "true", "标签筛选切换选中态")
+        page.fill("#course-search", "不存在的关键词xyz")
+        page.wait_for_selector(".course-empty")
+        T.eq(page.locator(".course-card").count(), 0, "搜索无结果时不显示课时卡片")
+        T.check("显示 0 / 1 节" in page.locator("#course-list-count").inner_text(), "搜索无结果更新数量提示")
+        T.check("没有找到匹配的课时" in page.locator(".course-empty").inner_text(), "搜索无结果显示空状态")
+        page.fill("#course-search", "はじめまして")
+        page.wait_for_selector(".course-card")
+        T.eq(page.locator(".course-card").count(), 1, "搜索可匹配课时例句内容")
+        page.click('[data-course-tag="全部"]')
+        page.fill("#course-search", "")
+        page.wait_for_timeout(100)
+        T.eq(page.locator(".course-card").count(), 1, "清空筛选后恢复课时列表")
+
+        page.click("#course-continue")
+        page.wait_for_selector(".course-lesson-title")
+        T.eq(page.locator(".course-lesson-title").inner_text(), COURSE_LESSON_TITLE, "进入课时详情显示标题")
+        T.check("第 1 / 1 课" in page.locator(".course-lesson-order").inner_text(), "课时详情显示序号")
+        T.eq(page.locator(".course-lesson-head .course-tag").count(), 3, "课时详情显示标签")
+        T.check("2026-12-16" in page.locator(".course-lesson-meta").inner_text(), "课时详情显示日期")
+        T.check("认读 あ行" in page.locator(".course-lesson-summary").inner_text(), "课时详情显示简介")
+        T.eq(page.locator(".course-lesson-head #course-lesson-status").inner_text(), "未完成", "课时初始状态为未完成")
+        block_types = page.locator(".course-block").evaluate_all("(els) => els.map((el) => el.dataset.blockType)")
+        T.eq(block_types, ["text", "text", "examples", "vocab", "pitfalls", "quiz"], "课时按顺序渲染 6 个内容块")
+        T.check("あ行共有五个假名" in page.locator(".course-block-text").first.inner_text(), "课时渲染讲解段落")
+        T.eq(page.locator(".course-example").count(), 4, "课时渲染 4 个例句")
+        example_text = page.locator(".course-example").first.inner_text()
+        for token in ["おはようございます。", "ohayou gozaimasu", "早上好。", "对老师、长辈"]:
+            T.check(token in example_text, "例句包含字段：%s" % token)
+        T.eq(page.locator(".course-speak").count(), 4, "每个例句都提供朗读按钮")
+        T.eq(page.locator(".course-vocab-item").count(), 6, "课时渲染 6 个词汇")
+        vocab_text = page.locator(".course-vocab-item").first.inner_text()
+        for token in ["朝", "あさ", "asa", "早上；早晨", "加入复习"]:
+            T.check(token in vocab_text, "词汇包含字段：%s" % token)
+        T.eq(page.locator(".course-pitfall").count(), 4, "课时渲染 4 条易错点")
+        T.check("は 作助词读 wa" in page.locator(".course-block-pitfalls").inner_text(), "易错点内容正确渲染")
+        T.eq(page.locator(".course-quiz-item").count(), 5, "课时渲染 5 道小测题")
+        T.eq(page.locator(".course-quiz-option").count(), 20, "每道小测题渲染 4 个选项")
+        T.eq(page.locator(".course-question-feedback").count(), 0, "未作答时不显示解析")
+        T.eq(page.locator("#course-quiz-result").count(), 0, "未完成小测时不显示结果页")
+        T.eq(page.locator("#course-prev").is_disabled(), True, "仅 1 节课时「上一课」禁用")
+        T.eq(page.locator("#course-next").is_disabled(), True, "仅 1 节课时「下一课」禁用")
+        T.eq(page.locator("#course-complete").inner_text(), "学完本课", "完成按钮初始文案正确")
+        T.eq(page.locator("#course-complete").get_attribute("aria-pressed"), "false", "完成按钮初始 aria-pressed=false")
+        st = get_store(page)
+        T.eq(st["course"]["lastLessonId"], COURSE_LESSON_ID, "打开课时记录上次学习课时")
+
+        page.locator(".course-speak").first.click()
+        page.wait_for_timeout(120)
+        T.eq(page.locator(".course-speak").first.inner_text().strip(), "朗读", "朗读按钮保持文案")
+
+        page.locator(".course-vocab-add").first.click()
+        page.wait_for_function("() => document.querySelector('.course-vocab-add').disabled")
+        T.eq(page.locator(".course-vocab-add").first.inner_text(), "已在复习队列", "加入复习后按钮变为已加入")
+        st = get_store(page)
+        vocab_key = "v:" + COURSE_LESSON_ID + ":0"
+        T.check(vocab_key in st["srs"], "词汇加入 SRS 写入 v:<lessonId>:<index> 记录")
+        vocab_entry = st["srs"].get(vocab_key, {})
+        T.eq(vocab_entry.get("kind"), "vocab", "SRS 词汇记录标记 kind=vocab")
+        T.eq(vocab_entry.get("lessonId"), COURSE_LESSON_ID, "SRS 词汇记录保存 lessonId")
+        T.eq(vocab_entry.get("index"), 0, "SRS 词汇记录保存索引")
+        T.eq(vocab_entry.get("word"), "朝", "SRS 词汇记录保存单词")
+        T.eq(vocab_entry.get("kana"), "あさ", "SRS 词汇记录保存假名")
+        T.eq(vocab_entry.get("romaji"), "asa", "SRS 词汇记录保存罗马音")
+        T.eq(vocab_entry.get("meaning"), "早上；早晨", "SRS 词汇记录保存释义")
+        T.eq(vocab_entry.get("stage"), 0, "新加入词汇阶段为 0")
+        T.eq(vocab_entry.get("interval"), 1, "新加入词汇间隔为 1 天")
+        T.check(isinstance(vocab_entry.get("due"), (int, float)) and vocab_entry.get("due") > 0, "新加入词汇带到期时间")
+        T.eq(page.locator("#home-goal [data-srs-count]").text_content(), "1", "目标卡到期复习数包含课程词汇")
+        T.check("1 个课程词汇到期" in page.locator("#srs-banner-text").text_content(), "复习横幅提示到期课程词汇")
+        T.eq(page.locator("#start-srs").inner_text(), "今日复习（1）", "今日复习按钮显示词汇到期数量")
+
+        page.locator('.course-quiz-item[data-quiz-qid="q1"] .course-quiz-option').nth(1).click()
+        page.wait_for_selector('.course-quiz-item[data-quiz-qid="q1"] .course-question-feedback')
+        q1 = page.locator('.course-quiz-item[data-quiz-qid="q1"]')
+        q1_feedback = q1.locator(".course-question-feedback").inner_text()
+        T.check("正确答案：a" in q1_feedback, "小测作答后即时显示正确答案")
+        T.check(COURSE_QUIZ[0][3] in q1_feedback, "小测作答后即时显示解析")
+        T.eq(q1.locator(".course-quiz-state").inner_text(), "回答错误", "答错题目显示回答错误")
+        T.eq(q1.locator(".course-quiz-option.is-correct").count(), 1, "答错后正确选项高亮")
+        T.eq(q1.locator(".course-quiz-option.is-wrong").count(), 1, "答错后错选项高亮")
+        T.eq(q1.locator(".course-quiz-option.is-dimmed").count(), 2, "其余选项弱化显示")
+        T.eq(q1.locator(".course-quiz-option:disabled").count(), 4, "作答后本题选项全部禁用")
+        st = get_store(page)
+        T.eq(st["course"]["quiz"][COURSE_LESSON_ID]["answers"]["q1"], 1, "小测作答写入 localStorage")
+        T.eq(st["stats"]["total"], 1, "课程小测计入累计答题")
+        T.eq(st["stats"]["correct"], 0, "课程小测答错不计正确")
+        day = list(st["goal"]["days"].values())[-1]
+        T.eq(day["answered"], 1, "课程小测计入每日目标")
+        T.check("已答 1 / 5 题" in page.locator(".course-lesson-progress-note").inner_text(), "课时头部更新小测进度")
+
+        ctx = page.evaluate("() => window.KanaApp.getTutorContext()")
+        T.eq(ctx["view"], "course", "助教上下文当前页面为课程")
+        T.eq(ctx["course"]["title"], COURSE_TITLE, "助教上下文包含课程标题")
+        T.eq(ctx["course"]["view"], "lesson", "助教上下文包含课程页面类型")
+        T.eq(ctx["course"]["totalLessons"], 1, "助教上下文包含课时总数")
+        T.eq(ctx["course"]["lesson"]["id"], COURSE_LESSON_ID, "助教上下文包含当前课时 id")
+        T.eq(ctx["course"]["lesson"]["title"], COURSE_LESSON_TITLE, "助教上下文包含当前课时标题")
+        T.eq(ctx["course"]["lesson"]["tags"], ["五十音", "あ行", "问候"], "助教上下文包含课时标签")
+        T.eq(ctx["course"]["lesson"]["quiz"]["answered"], 1, "助教上下文包含小测已答数")
+        T.eq(ctx["course"]["lesson"]["quiz"]["correct"], 0, "助教上下文包含小测答对数")
+        active = ctx["course"]["lesson"]["quiz"]["activeQuestion"]
+        T.eq(active["id"], "q2", "助教上下文包含当前小测题 id")
+        T.eq(active["prompt"], "「ありがとうございます」的意思是？", "助教上下文包含当前小测题干")
+        T.eq(active["answer"], 1, "助教上下文包含当前小测正确选项")
+        T.check("谢谢" in active["explanation"], "助教上下文包含当前小测解析")
+        fmt = page.evaluate("(ctx) => window.KanaTutor.formatContext(ctx)", ctx)
+        T.check("当前页面：课程" in fmt, "formatContext 标记当前页面为课程")
+        T.check("课程：かな帖日语入门课" in fmt, "formatContext 输出课程标题")
+        T.check("当前课时：第 1 课「第 1 课：あ行与初次见面」" in fmt, "formatContext 输出当前课时")
+        T.check("例句 1：おはようございます。" in fmt, "formatContext 输出课程例句")
+        T.check("词汇 1：朝（あさ / asa）" in fmt, "formatContext 输出课程词汇")
+        T.check("易错点 1：あ 与 お 的字形" in fmt, "formatContext 输出易错点")
+        T.check("当前小测：第 2 / 5 题" in fmt and active["prompt"] in fmt, "formatContext 输出当前小测题目")
+        T.check("正确答案：B. 谢谢" in fmt and active["explanation"] in fmt, "formatContext 输出小测答案与解析")
+        sys_prompt = page.evaluate("(ctx) => window.KanaTutor.buildSystemPrompt(ctx)", ctx)
+        T.check("当前课时" in sys_prompt and COURSE_TITLE in sys_prompt and active["prompt"] in sys_prompt, "系统提示包含当前课程与课时")
+        T.check("入门课程的讲解/例句/词汇/易错点/小测解析" in sys_prompt, "系统提示范围包含入门课程内容")
+        off_q = page.evaluate("() => window.KanaTutor.offlineAnswer('这题怎么选')")
+        T.eq(off_q["topic"], "current-question", "离线答疑识别当前小测题意图")
+        T.check("当前小测第 2 / 5 题" in off_q["answer"] and active["prompt"] in off_q["answer"], "离线答疑回答当前小测题目")
+        T.check("正确答案：B. 谢谢" in off_q["answer"] and active["explanation"] in off_q["answer"], "离线答疑给出小测答案与解析")
+        off_lesson = page.evaluate("() => window.KanaTutor.offlineAnswer('这节课讲什么')")
+        T.eq(off_lesson["topic"], "course-current", "离线答疑识别课程内容提问")
+        T.check("本课讲解要点" in off_lesson["answer"] and "あ行共有五个假名" in off_lesson["answer"], "离线答疑结合当前课时讲解作答")
+        off_examples = page.evaluate("() => window.KanaTutor.offlineAnswer('例句有哪些')")
+        T.check("本课例句" in off_examples["answer"] and "おはようございます。" in off_examples["answer"], "离线答疑列出当前课时例句")
+        off_pitfalls = page.evaluate("() => window.KanaTutor.offlineAnswer('易错点是什么')")
+        T.check("本课易错点" in off_pitfalls["answer"] and "は 作助词读 wa" in off_pitfalls["answer"], "离线答疑列出当前课时易错点")
+
+        open_tutor(page)
+        ask_tutor(page, "这节课讲什么")
+        last = tutor_messages(page)[-1]
+        T.check(COURSE_LESSON_TITLE in last["text"] and "本课讲解要点" in last["text"] and "あ行共有五个假名" in last["text"], "助教面板结合当前课时回答")
+        ask_tutor(page, "这题怎么选")
+        last = tutor_messages(page)[-1]
+        T.check("当前小测第 2 / 5 题" in last["text"] and active["prompt"] in last["text"] and "正确答案：B. 谢谢" in last["text"], "助教面板结合当前小测题回答")
+
+        page.click("#tutor-pick-btn")
+        page.wait_for_function("() => !document.getElementById('tutor-pick-layer').hidden")
+        page.locator(".course-example-body").first.scroll_into_view_if_needed()
+        page.wait_for_timeout(180)
+        ex_rect = element_rect(page, ".course-example-body")
+        page.mouse.move(ex_rect["x"] + ex_rect["w"] / 2, ex_rect["y"] + ex_rect["h"] / 2)
+        page.wait_for_function("() => !document.getElementById('tutor-ctx-hover').hidden")
+        T.check("课程例句" in page.locator("#tutor-ctx-hover-tag").inner_text(), "框选悬停识别课程例句")
+        page.mouse.click(ex_rect["x"] + ex_rect["w"] / 2, ex_rect["y"] + ex_rect["h"] / 2)
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        refs = page.evaluate("() => window.KanaTutor.getPageRefs()")
+        T.eq(refs[0]["title"], "课程例句", "框选课程例句生成引用")
+        T.check("おはようございます。" in refs[0]["text"] and "ohayou gozaimasu" in refs[0]["text"], "课程例句引用包含原文与罗马音")
+        T.check(len(refs[0]["kana"]) > 0, "课程例句引用附带假名列表")
+        page.locator('.course-quiz-item[data-quiz-qid="q2"]').scroll_into_view_if_needed()
+        page.wait_for_timeout(180)
+        q_rect = element_rect(page, '.course-quiz-item[data-quiz-qid="q2"]')
+        page.mouse.click(q_rect["x"] + q_rect["w"] / 2, q_rect["y"] + 18)
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 2")
+        refs = page.evaluate("() => window.KanaTutor.getPageRefs()")
+        T.eq([ref["title"] for ref in refs], ["课程例句", "课程小测"], "框选课程小测生成引用")
+        T.check("「ありがとうございます」的意思是？" in refs[1]["text"], "课程小测引用包含题干")
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => document.getElementById('tutor-pick-layer').hidden")
+        ask_tutor(page, "这两处引用是什么意思？")
+        last = tutor_messages(page)[-1]
+        T.check("已结合你框选的 2 处页面引用作答" in last["text"], "离线答疑识别课程页面 2 条引用")
+        T.check("引用：课程例句" in last["text"] and "引用：课程小测" in last["text"], "离线答疑指出课程例句与课程小测引用")
+        T.check("おはようございます。" in last["text"] and "例句提示" in last["text"], "离线答疑依据课程例句原文作答")
+        page.locator("#tutor-refs .tutor-ref-remove").first.click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        page.locator("#tutor-refs .tutor-ref-remove").first.click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 0")
+        page.click("#tutor-close")
+        page.wait_for_function("() => document.getElementById('tutor-panel').hidden")
+        page.wait_for_timeout(100)
+
+        for qid, options, answer_index, explanation in COURSE_QUIZ[1:]:
+            page.locator('.course-quiz-item[data-quiz-qid="%s"] .course-quiz-option' % qid).nth(answer_index).click()
+            page.wait_for_selector('.course-quiz-item[data-quiz-qid="%s"] .course-question-feedback' % qid)
+            item = page.locator('.course-quiz-item[data-quiz-qid="%s"]' % qid)
+            T.eq(item.locator(".course-quiz-state").inner_text(), "回答正确", "小测 %s 答对状态正确" % qid)
+            T.check("✓ 答对了！" in item.locator(".course-question-feedback").inner_text(), "小测 %s 显示答对反馈" % qid)
+            T.check(explanation in item.locator(".course-question-feedback").inner_text(), "小测 %s 显示解析" % qid)
+        page.wait_for_selector("#course-quiz-result")
+        result_text = page.locator("#course-quiz-result").inner_text()
+        T.check("小测完成" in result_text and "4 / 5" in result_text and "80%" in result_text, "全部答完显示小测结果页与正确率")
+        T.eq(page.locator(".course-question-feedback").count(), 5, "5 道题都保留解析")
+        T.eq(page.locator(".course-question-feedback.is-correct").count(), 4, "4 道题解析为正确样式")
+        T.eq(page.locator("#course-quiz-retry").count(), 1, "结果页提供「再做一次」")
+        T.eq(page.locator("#course-quiz-next").count(), 0, "无下一课时不显示下一课按钮")
+        T.eq(page.locator(".course-quiz-option:disabled").count(), 20, "全部作答后选项保持禁用")
+        st = get_store(page)
+        T.eq(len(st["course"]["quiz"][COURSE_LESSON_ID]["answers"]), 5, "全部小测作答写入本地存储")
+        T.eq(st["stats"]["total"], 5, "小测累计答题数正确")
+        T.eq(st["stats"]["correct"], 4, "小测累计答对数正确")
+        T.eq(list(st["goal"]["days"].values())[-1]["answered"], 5, "小测全部计入每日目标")
+        off_done = page.evaluate("() => window.KanaTutor.offlineAnswer('这题怎么选')")
+        T.check("本课小测已全部完成：答对 4 / 5 题（80%）" in off_done["answer"], "离线答疑在小测完成后总结结果")
+        page.evaluate("() => window.KanaTutor.offlineAnswer('这题怎么选')")
+
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        go_view(page, "course")
+        page.wait_for_selector(".course-card")
+        card_text = page.locator(".course-card").inner_text()
+        T.check("学习中" in card_text, "刷新后上次学习课时状态为学习中")
+        T.check("已答 5 · 答对 4" in card_text, "刷新后卡片保留小测进度")
+        T.eq(page.locator("#course-continue").get_attribute("data-course-continue"), COURSE_LESSON_ID, "刷新后继续学习指向上次课时")
+        page.click("#course-continue")
+        page.wait_for_selector(".course-lesson-title")
+        T.eq(page.locator(".course-question-feedback").count(), 5, "刷新后重新进入课时恢复小测作答与解析")
+        T.check("80%" in page.locator("#course-quiz-result").inner_text(), "刷新后重新进入课时恢复小测结果页")
+
+        page.click("#course-quiz-retry")
+        page.wait_for_function("() => document.querySelectorAll('.course-question-feedback').length === 0")
+        T.eq(page.locator("#course-quiz-result").count(), 0, "再做一次清空结果页")
+        T.eq(page.locator(".course-quiz-option:disabled").count(), 0, "再做一次恢复选项可点击")
+        st = get_store(page)
+        T.check(COURSE_LESSON_ID not in st["course"]["quiz"], "再做一次清空本课小测作答记录")
+        T.eq(st["stats"]["total"], 5, "再做一次不重置累计答题")
+        page.locator('.course-quiz-item[data-quiz-qid="q1"] .course-quiz-option').nth(0).click()
+        page.wait_for_selector('.course-quiz-item[data-quiz-qid="q1"] .course-question-feedback')
+        T.check("✓ 答对了！" in page.locator('.course-quiz-item[data-quiz-qid="q1"] .course-question-feedback').inner_text(), "再做一次后可重新答对")
+        st = get_store(page)
+        T.eq(st["stats"]["total"], 6, "重新作答继续累计答题")
+        T.eq(st["stats"]["correct"], 5, "重新作答继续累计正确")
+
+        page.click("#course-complete")
+        page.wait_for_function("() => document.getElementById('course-lesson-status').textContent.indexOf('已完成') !== -1")
+        T.eq(page.locator("#course-lesson-status").inner_text(), "✓ 已完成", "点击学完本课状态变为已完成")
+        T.eq(page.locator("#course-complete").inner_text(), "已完成本课（点击取消）", "完成后按钮文案正确")
+        T.eq(page.locator("#course-complete").get_attribute("aria-pressed"), "true", "完成后 aria-pressed=true")
+        st = get_store(page)
+        T.eq(st["course"]["completed"].get(COURSE_LESSON_ID), True, "学完本课写入本地存储")
+        page.click("#course-complete")
+        page.wait_for_function("() => document.getElementById('course-lesson-status').textContent === '未完成'")
+        T.eq(page.locator("#course-complete").inner_text(), "学完本课", "取消完成恢复按钮文案")
+        st = get_store(page)
+        T.check(COURSE_LESSON_ID not in st["course"]["completed"], "取消完成从本地存储移除")
+        page.click("#course-complete")
+        page.wait_for_function("() => document.getElementById('course-lesson-status').textContent.indexOf('已完成') !== -1")
+
+        page.click("#course-back")
+        page.wait_for_selector(".course-card")
+        T.eq(page.locator(".course-card").count(), 1, "返回课程目录显示课时卡片")
+        T.eq(page.locator(".course-card .course-status").inner_text(), "✓ 已完成", "目录卡片同步完成状态")
+        T.check("is-done" in (page.locator(".course-card").get_attribute("class") or ""), "目录卡片应用已完成样式")
+        T.check("100%" in page.locator(".course-progress").inner_text(), "课程进度更新为 100%")
+        T.check("已完成 1 / 1" in page.locator(".course-meta").inner_text(), "课程元信息更新完成数")
+        T.check("小测 5 题 · 已答 1 · 答对 1" in page.locator(".course-card").inner_text(), "目录卡片同步小测进度")
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        go_view(page, "course")
+        page.wait_for_selector(".course-card")
+        T.eq(page.locator(".course-card .course-status").inner_text(), "✓ 已完成", "刷新后课程完成状态保持")
+        T.check("100%" in page.locator(".course-progress").inner_text(), "刷新后课程进度保持 100%")
+        page.click(".course-card")
+        page.wait_for_selector(".course-lesson-title")
+        T.eq(page.locator("#course-lesson-status").inner_text(), "✓ 已完成", "刷新后课时详情保持已完成")
+        T.eq(page.locator(".course-question-feedback").count(), 1, "刷新后保留重做后的小测作答")
+
+        daily_before = int(page.locator("#home-goal [data-goal-answered]").text_content())
+        stats_before = get_store(page)["stats"]["total"]
+        go_view(page, "practice")
+        page.wait_for_selector("#srs-banner")
+        T.eq(page.locator("#srs-banner").is_visible(), True, "练习页显示课程词汇到期横幅")
+        T.check("1 个课程词汇到期" in page.locator("#srs-banner-text").inner_text(), "复习横幅说明课程词汇到期")
+        T.eq(page.locator("#start-srs").inner_text(), "今日复习（1）", "今日复习按钮显示 1 个到期")
+        page.click("#start-srs")
+        page.wait_for_selector(".vocab-review-word")
+        T.eq(page.locator("#practice-setup").is_hidden(), True, "进入词汇复习后隐藏练习设置")
+        T.eq(page.locator("#vocab-review-screen").is_visible(), True, "进入词汇复习后显示复习界面")
+        T.check("今日复习 · 课程词汇" in page.locator(".vocab-review-card .quiz-progress-info").inner_text(), "词汇复习头部显示课程词汇")
+        T.eq(page.locator(".vocab-review-word").inner_text(), "朝", "词汇复习显示单词")
+        T.eq(page.locator(".vocab-review-kana").inner_text(), "あさ", "词汇复习显示假名")
+        T.eq(page.locator(".vocab-review-answer").is_hidden(), True, "词汇复习初始隐藏答案")
+        T.eq(page.locator("#vocab-review-reveal").count(), 1, "词汇复习先显示「显示答案」")
+        page.click("#vocab-review-reveal")
+        T.eq(page.locator(".vocab-review-romaji").inner_text(), "asa", "词汇复习显示罗马音")
+        T.eq(page.locator(".vocab-review-meaning").inner_text(), "早上；早晨", "词汇复习显示释义")
+        T.eq(page.locator("#vocab-review-known").count(), 1, "显示答案后提供「记住了」")
+        T.eq(page.locator("#vocab-review-forgot").count(), 1, "显示答案后提供「没记住」")
+        page.click("#vocab-review-known")
+        page.wait_for_selector("#vocab-review-result")
+        result_text = page.locator("#vocab-review-result").inner_text()
+        T.check("今日词汇复习完成" in result_text and "1 / 1" in result_text and "记住了 1 个" in result_text, "词汇复习自评后显示结果页")
+        st = get_store(page)
+        entry = st["srs"][vocab_key]
+        T.eq(entry["stage"], 1, "记住词汇后 SRS 阶段递增为 1")
+        T.eq(entry["interval"], 3, "记住词汇后间隔变为 3 天")
+        T.check(entry["due"] > time.time() * 1000 + 2 * 86400000, "记住词汇后下次复习在未来")
+        T.eq(entry["lapses"], 0, "记住词汇不增加遗忘次数")
+        T.eq(st["stats"]["total"], stats_before + 1, "词汇复习计入累计答题")
+        T.eq(list(st["goal"]["days"].values())[-1]["answered"], daily_before + 1, "词汇复习计入每日目标")
+        T.eq(page.locator("#home-goal [data-srs-count]").text_content(), "0", "自评后到期数归零")
+        page.click("#vocab-review-back")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        T.eq(page.locator("#vocab-review-screen").is_hidden(), True, "返回练习后隐藏词汇复习界面")
+        T.eq(page.locator("#srs-banner").is_hidden(), True, "无到期内容后横幅隐藏")
+
+        page.evaluate(
+            """(key) => {
+              const s = JSON.parse(localStorage.getItem('kanacho:v1'));
+              s.srs[key].due = Date.now() - 1000;
+              localStorage.setItem('kanacho:v1', JSON.stringify(s));
+            }""",
+            vocab_key,
+        )
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        go_view(page, "practice")
+        page.wait_for_function("() => !document.getElementById('srs-banner').hidden")
+        T.check("1 个课程词汇到期" in page.locator("#srs-banner-text").inner_text(), "重新到期后再次显示词汇横幅")
+        page.click("#start-srs")
+        page.wait_for_selector(".vocab-review-word")
+        page.click("#vocab-review-reveal")
+        page.click("#vocab-review-forgot")
+        page.wait_for_selector("#vocab-review-result")
+        result_text = page.locator("#vocab-review-result").inner_text()
+        T.check("0 / 1" in result_text and "没记住 1 个" in result_text, "没记住词汇后显示对应结果")
+        st = get_store(page)
+        entry = st["srs"][vocab_key]
+        T.eq(entry["stage"], 0, "没记住词汇后 SRS 阶段重置为 0")
+        T.eq(entry["interval"], 1, "没记住词汇后间隔重置为 1 天")
+        T.eq(entry["lapses"], 1, "没记住词汇累计遗忘次数")
+        T.check(entry["due"] > time.time() * 1000 + 12 * 3600000, "没记住词汇后 1 天后再次到期")
+        T.eq(list(st["goal"]["days"].values())[-1]["answered"], daily_before + 2, "没记住自评仍计入每日目标")
+        page.click("#vocab-review-back")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        assert_clean(monitor, "课程与课时")
+    finally:
+        context.close()
+
+    fallback_context, fallback_page, fallback_monitor = new_context(
+        browser,
+        init_script="""
+          try {
+            Object.defineProperty(window, 'speechSynthesis', { value: undefined, configurable: true });
+            Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: undefined, configurable: true });
+          } catch (err) {}
+        """,
+    )
+    try:
+        go_view(fallback_page, "course")
+        fallback_page.wait_for_selector(".course-card")
+        fallback_page.click(".course-card")
+        fallback_page.wait_for_selector(".course-speak")
+        fallback_page.locator(".course-speak").first.click()
+        fallback_page.wait_for_function(
+            "() => { const t = document.getElementById('toast'); return t && t.textContent.indexOf('当前浏览器不支持语音朗读') !== -1; }"
+        )
+        T.check("罗马音" in fallback_page.locator("#toast").inner_text(), "不支持语音时例句朗读给出降级提示")
+        assert_clean(fallback_monitor, "课程例句语音降级")
+    finally:
+        fallback_context.close()
+
+
+def test_course_mobile(browser):
+    for width, height, label in [(390, 844, "390px"), (360, 780, "360px")]:
+        context, page, monitor = new_context(
+            browser, viewport={"width": width, "height": height}, mobile=True
+        )
+        try:
+            nav_box = page.locator(".main-nav").bounding_box()
+            T.check(
+                nav_box is not None and nav_box["x"] >= -1 and nav_box["x"] + nav_box["width"] <= width + 1,
+                label + " 顶部导航不超出屏幕",
+            )
+            assert_no_overflow(page, label + " 首页导航")
+            go_view(page, "course")
+            page.wait_for_selector(".course-hero")
+            assert_no_overflow(page, label + " 课程目录")
+            T.eq(page.locator(".course-card").count(), 1, label + " 课程目录显示课时卡片")
+            page.click(".course-card")
+            page.wait_for_selector(".course-lesson-title")
+            assert_no_overflow(page, label + " 课时详情")
+            page.locator(".course-quiz-option").first.click()
+            page.wait_for_selector(".course-question-feedback")
+            assert_no_overflow(page, label + " 小测解析")
+            page.locator(".course-vocab-add").first.click()
+            page.wait_for_timeout(100)
+            go_view(page, "practice")
+            page.click("#start-srs")
+            page.wait_for_selector(".vocab-review-word")
+            assert_no_overflow(page, label + " 词汇复习")
+            page.click("#vocab-review-reveal")
+            T.eq(page.locator("#vocab-review-known").is_visible(), True, label + " 词汇复习自评按钮可见")
+            assert_no_overflow(page, label + " 词汇复习答案")
+            page.click("#vocab-review-known")
+            page.wait_for_selector("#vocab-review-result")
+            assert_no_overflow(page, label + " 词汇复习结果")
+            page.screenshot(path=str(ARTIFACTS / ("course-%s-vocab-review.png" % label)))
+            assert_clean(monitor, label + " 课程移动端")
+        finally:
+            context.close()
+
+
 # ---------------------------------------------------------------------------
 # 12. file:// 直接打开
 # ---------------------------------------------------------------------------
@@ -6290,6 +6736,25 @@ def test_file_protocol(browser):
         msgs = tutor_messages(page)
         T.check("内置基础答疑" in msgs[-1]["meta"], "file:// 下 AI 助教离线答疑可用")
         T.check("し" in msgs[-1]["text"] and "つ" in msgs[-1]["text"], "file:// 下离线答疑内容正确")
+        page.click("#tutor-close")
+        page.wait_for_function("() => document.getElementById('tutor-panel').hidden")
+        go_view(page, "course")
+        page.wait_for_selector(".course-card")
+        T.eq(page.locator(".course-hero h1").inner_text(), COURSE_TITLE, "file:// 下课程目录可用")
+        T.eq(page.locator(".course-card").count(), 1, "file:// 下课程卡片完整")
+        page.click(".course-card")
+        page.wait_for_selector(".course-lesson-title")
+        T.eq(page.locator(".course-lesson-title").inner_text(), COURSE_LESSON_TITLE, "file:// 下课时详情可打开")
+        T.eq(page.locator(".course-block").count(), 6, "file:// 下课时内容块完整")
+        T.eq(page.locator(".course-quiz-item").count(), 5, "file:// 下小测题目完整")
+        page.locator(".course-vocab-add").first.click()
+        page.wait_for_function("() => document.querySelector('.course-vocab-add').disabled")
+        T.eq(page.locator(".course-vocab-add").first.inner_text(), "已在复习队列", "file:// 下课程词汇可加入复习")
+        off_course = page.evaluate("() => window.KanaTutor.offlineAnswer('这节课讲什么')")
+        T.check(
+            off_course and off_course["topic"] == "course-current" and "本课讲解要点" in off_course["answer"],
+            "file:// 下助教读取课程上下文",
+        )
         T.eq(errors, [], "file:// 下无 console error")
         T.eq(page_errors, [], "file:// 下无页面异常")
         T.eq(failed, [], "file:// 下无失败资源请求")
@@ -6320,6 +6785,7 @@ def test_offline_assets(browser):
             "index.html",
             "css/style.css",
             "js/data.js",
+            "js/content.js",
             "js/score.js",
             "js/live.js",
             "js/tutor.js",
@@ -6332,6 +6798,7 @@ def test_offline_assets(browser):
             ROOT / "index.html",
             ROOT / "css" / "style.css",
             ROOT / "js" / "data.js",
+            ROOT / "js" / "content.js",
             ROOT / "js" / "score.js",
             ROOT / "js" / "live.js",
             ROOT / "js" / "tutor.js",
@@ -6383,6 +6850,11 @@ CLOUD_RESET_STORE = {
     "reviewQueue": [],
     "wrong": {},
     "lessons": {},
+    "course": {
+        "completed": {"001-a-row-greetings": True},
+        "lastLessonId": "001-a-row-greetings",
+        "quiz": {"001-a-row-greetings": {"answers": {"q1": 0, "q2": 1}}},
+    },
     "records": [
         {
             "id": "r1",
@@ -6422,6 +6894,11 @@ CLOUD_RESTORE_STORE = {
     "reviewQueue": [],
     "wrong": {},
     "lessons": {},
+    "course": {
+        "completed": {"001-a-row-greetings": True},
+        "lastLessonId": "001-a-row-greetings",
+        "quiz": {"001-a-row-greetings": {"answers": {"q1": 0, "q2": 1, "q3": 2}}},
+    },
     "records": [
         {
             "id": "c1",
@@ -6996,6 +7473,9 @@ def test_cloud_account(browser):
         T.eq(put_calls[0]["body"]["data"]["stats"]["total"], 12, "上传内容为当前本地学习进度")
         T.eq(put_calls[0]["body"]["data"]["goal"]["dailyTarget"], 20, "上传快照包含每日目标默认值")
         T.check(isinstance(put_calls[0]["body"]["data"].get("srs"), dict), "上传快照包含 SRS 数据")
+        T.eq(put_calls[0]["body"]["data"]["course"]["completed"].get("001-a-row-greetings"), True, "上传快照包含课程完成状态")
+        T.eq(put_calls[0]["body"]["data"]["course"]["lastLessonId"], "001-a-row-greetings", "上传快照包含上次学习课时")
+        T.eq(put_calls[0]["body"]["data"]["course"]["quiz"]["001-a-row-greetings"]["answers"], {"q1": 0, "q2": 1}, "上传快照包含课程小测作答")
         T.eq(mock["sync"]["云端用户"]["stats"]["total"], 12, "Mock 云端收到最新进度")
         T.eq(mock["sync_version"]["云端用户"], 1, "Mock 云端同步版本递增到 1")
         T.eq(cloud_state(page)["syncVersion"], 1, "首次上传后本地同步版本更新为 1")
@@ -7036,6 +7516,9 @@ def test_cloud_account(browser):
         T.eq(restored["prefs"]["count"], 20, "云端恢复写入偏好设置")
         T.eq(restored["goal"]["dailyTarget"], 30, "云端恢复写入每日目标")
         T.eq(restored["srs"]["h:あ"]["stage"], 2, "云端恢复写入 SRS 记录")
+        T.eq(restored["course"]["completed"].get("001-a-row-greetings"), True, "云端恢复写入课程完成状态")
+        T.eq(restored["course"]["lastLessonId"], "001-a-row-greetings", "云端恢复写入上次学习课时")
+        T.eq(restored["course"]["quiz"]["001-a-row-greetings"]["answers"], {"q1": 0, "q2": 1, "q3": 2}, "云端恢复写入课程小测作答")
         T.check(any(r["category"] == "flash" and r["timeMs"] == 30000 and r["detail"] == "云端恢复成绩" for r in restored["records"]), "云端恢复写入成绩记录")
         T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "77", "恢复后统计卡片立即刷新")
         T.eq(page.locator("#progress-goal [data-goal-target-label]").inner_text(), "30", "恢复后记录页目标显示云端值")
@@ -8072,7 +8555,9 @@ def main():
                 ("主题切换与暗色模式", test_theme),
                 ("云端账号管理、同步冲突与注销", test_cloud_management),
                 ("移动端云端界面", test_cloud_mobile),
+                ("课程与课时", test_course),
                 ("移动端响应式", test_mobile),
+                ("课程移动端响应式", test_course_mobile),
                 ("file:// 打开", test_file_protocol),
                 ("零外部依赖", test_offline_assets),
             ]

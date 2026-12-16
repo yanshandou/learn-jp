@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""かな帖 v1.3.0 后端 API 测试（FastAPI TestClient + 真实 MariaDB/MySQL）。
+"""かな帖 v1.4.0 后端 API 测试（FastAPI TestClient + 真实 MariaDB/MySQL）。
 
 默认使用独立的测试数据库（kanacho_test），不会改动正式库数据。
 数据库连接沿用环境变量 / .env：
@@ -246,7 +246,7 @@ def test_schema_and_static(client, settings):
 
     res = client.get("/api/health")
     T.eq(res.status_code, 200, "健康检查返回 200")
-    T.eq(res.json(), {"ok": True, "version": "1.3.0", "database": "ok"}, "健康检查 JSON 正确")
+    T.eq(res.json(), {"ok": True, "version": "1.4.0", "database": "ok"}, "健康检查 JSON 正确")
     T.eq(res.headers.get("cache-control"), "no-store", "API 响应禁止缓存")
     T.eq(res.headers.get("x-content-type-options"), "nosniff", "API 响应带 nosniff")
 
@@ -254,11 +254,11 @@ def test_schema_and_static(client, settings):
     T.eq(res.status_code, 200, "根路径返回静态首页")
     T.check("text/html" in res.headers.get("content-type", ""), "首页 Content-Type 为 HTML")
     html = res.text
-    T.check("かな帖" in html and "js/app.js" in html and "js/tutor.js" in html, "首页包含完整前端脚本引用")
+    T.check("かな帖" in html and "js/app.js" in html and "js/tutor.js" in html and "js/content.js" in html, "首页包含完整前端脚本引用")
     T.eq(res.headers.get("cache-control"), "no-cache", "首页缓存策略为 no-cache")
     T.eq(client.get("/index.html").status_code, 200, "/index.html 返回 200")
     T.eq(client.get("/favicon.svg").status_code, 200, "/favicon.svg 返回 200")
-    for asset in ("/css/style.css", "/js/app.js", "/js/data.js", "/js/score.js", "/js/live.js", "/js/tutor.js"):
+    for asset in ("/css/style.css", "/js/app.js", "/js/data.js", "/js/content.js", "/js/score.js", "/js/live.js", "/js/tutor.js"):
         res = client.get(asset)
         T.eq(res.status_code, 200, "静态资源 %s 返回 200" % asset)
         T.check(len(res.content) > 100, "静态资源 %s 内容非空" % asset)
@@ -1138,7 +1138,7 @@ def test_db_unavailable(settings):
 
 
 def main():
-    print("かな帖 v1.3.0 后端 API 测试（测试库：%s）" % os.environ["DB_NAME"])
+    print("かな帖 v1.4.0 后端 API 测试（测试库：%s）" % os.environ["DB_NAME"])
     settings = Settings.from_env()
     try:
         init_database(settings)

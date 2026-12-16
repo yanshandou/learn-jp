@@ -11,13 +11,14 @@
   var LIVE_VOICES = ['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede', 'Leda', 'Orus'];
   var RECOG_LANGS = ['zh-CN', 'ja-JP'];
 
-  var VIEW_LABEL = { chart: '五十音图', practice: '练习', progress: '学习记录' };
+  var VIEW_LABEL = { chart: '五十音图', practice: '练习', progress: '学习记录', course: '课程' };
   var SCREEN_LABEL = {
     setup: '练习设置',
     quiz: '答题中',
     result: '本轮结果',
     flash: '闪卡记忆',
-    memory: '配对翻牌'
+    memory: '配对翻牌',
+    vocab: '词汇复习'
   };
   var SCRIPT_LABEL = { hira: '平假名', kata: '片假名', mixed: '混合' };
   var TYPE_LABEL = { seion: '清音', dakuon: '浊音 · 半浊音', yoon: '拗音' };
@@ -512,10 +513,104 @@
     return '「' + entry.char + '」' + (parts.length ? '（' + parts.join(' · ') + '）' : '');
   }
 
+  function formatCourseContext(course) {
+    if (!course || typeof course !== 'object') return '';
+    var lines = [];
+    var head = '课程：' + (course.title || '日语入门课');
+    if (course.level) head += '（' + course.level + '）';
+    if (course.subtitle) head += ' · ' + course.subtitle;
+    head += '｜共 ' + course.totalLessons + ' 节课时，已完成 ' + course.completedCount + ' 节';
+    head += '｜当前页面：' + (course.view === 'lesson' ? '课时详情' : course.view === 'catalog' ? '课程目录' : '其他页面');
+    lines.push(head);
+    var catalog = Array.isArray(course.catalog) ? course.catalog : [];
+    var lesson = course.lesson && typeof course.lesson === 'object' ? course.lesson : null;
+    if (!lesson && catalog.length) {
+      lines.push('课程目录：');
+      catalog.forEach(function (item) {
+        lines.push(
+          '- 第 ' + item.order + ' 课「' + item.title + '」（' + (item.completed ? '已完成' : '未完成') + '，' +
+            (item.date || '') + '，标签：' + (item.tags || []).join(' / ') + '）' +
+            (item.summary ? '：' + item.summary : '')
+        );
+      });
+    }
+    if (!lesson) return lines.join('\n');
+    var lessonLine =
+      '当前课时：第 ' + lesson.order + ' 课「' + lesson.title + '」（' + (lesson.completed ? '已标记学完' : '未完成') +
+      '，日期 ' + (lesson.date || '') + '，标签：' + (lesson.tags || []).join(' / ') + '）';
+    lines.push(lessonLine);
+    if (lesson.summary) lines.push('课时简介：' + lesson.summary);
+    var blocks = Array.isArray(lesson.blocks) ? lesson.blocks : [];
+    blocks.forEach(function (block) {
+      if (!block || typeof block !== 'object') return;
+      if (block.type === 'text') {
+        var paragraphs = Array.isArray(block.paragraphs) ? block.paragraphs : [];
+        lines.push('讲解「' + (block.title || '') + '」：' + paragraphs.join(' '));
+      } else if (block.type === 'examples') {
+        (Array.isArray(block.items) ? block.items : []).forEach(function (item, index) {
+          var line = '例句 ' + (index + 1) + '：' + item.ja;
+          var detail = [];
+          if (item.kana) detail.push('假名：' + item.kana);
+          if (item.romaji) detail.push('罗马音：' + item.romaji);
+          if (item.zh) detail.push('中文：' + item.zh);
+          if (item.note) detail.push('备注：' + item.note);
+          lines.push(line + (detail.length ? '（' + detail.join('；') + '）' : ''));
+        });
+      } else if (block.type === 'vocab') {
+        (Array.isArray(block.items) ? block.items : []).forEach(function (item, index) {
+          lines.push(
+            '词汇 ' + (index + 1) + '：' + item.word + '（' + item.kana + ' / ' + item.romaji + '）释义：' +
+              item.meaning
+          );
+        });
+      } else if (block.type === 'pitfalls') {
+        (Array.isArray(block.items) ? block.items : []).forEach(function (item, index) {
+          lines.push('易错点 ' + (index + 1) + '：' + item.title + ' — ' + item.text);
+        });
+      }
+    });
+    var quiz = lesson.quiz && typeof lesson.quiz === 'object' ? lesson.quiz : null;
+    if (quiz) {
+      lines.push(
+        '课程小测：共 ' + quiz.total + ' 题，已答 ' + quiz.answered + ' 题，答对 ' + quiz.correct + ' 题' +
+          (quiz.finished ? '（已全部作答）' : '（未全部作答）')
+      );
+      var questions = Array.isArray(quiz.questions) ? quiz.questions : [];
+      var active = quiz.activeQuestion && typeof quiz.activeQuestion === 'object' ? quiz.activeQuestion : null;
+      if (active) {
+        lines.push(
+          '当前小测：第 ' + active.number + ' / ' + quiz.total + ' 题，题干：' + active.prompt + '；选项：' +
+            active.options.map(function (opt, i) {
+              return String.fromCharCode(65 + i) + '. ' + opt;
+            }).join(' / ') +
+            '；正确答案：' + String.fromCharCode(65 + active.answer) + '. ' + active.answerText +
+            '；解析：' + active.explanation + '（本题尚未作答）'
+        );
+      }
+      if (questions.length) {
+        var answeredLines = [];
+        questions.forEach(function (question) {
+          if (!question.answered) return;
+          answeredLines.push(
+            '第 ' + question.number + ' 题 ' + (question.correct ? '答对' : '答错（选了 ' +
+              String.fromCharCode(65 + question.chosen) + '. ' + (question.options[question.chosen] || '') + '）') +
+              '，正确答案 ' + String.fromCharCode(65 + question.answer) + '. ' + question.answerText
+          );
+        });
+        if (answeredLines.length) lines.push('已作答小测：' + answeredLines.join('；'));
+      }
+    }
+    return lines.join('\n');
+  }
+
   function formatContext(context) {
     if (!context || typeof context !== 'object') return '';
     var lines = [];
     lines.push('当前页面：' + (VIEW_LABEL[context.view] || context.view || '未知'));
+    if (context.view === 'course' && context.course && typeof context.course === 'object') {
+      var courseText = formatCourseContext(context.course);
+      if (courseText) lines.push(courseText);
+    }
     if (context.view === 'practice' && context.practiceScreen) {
       lines.push('练习状态：' + (SCREEN_LABEL[context.practiceScreen] || context.practiceScreen));
     }
@@ -599,7 +694,7 @@
     var prompt =
       '你是一位面向中文初学者的日语五十音入门助教「かな助教」。请始终使用简体中文回答，语气友好、简洁、具体。\n' +
       '要求：\n' +
-      '1. 只围绕五十音入门与基础假名学习：平假名、片假名、清音、浊音、半浊音、拗音、罗马音、易混假名辨析、记忆方法、学习顺序和练习建议。\n' +
+      '1. 只围绕五十音入门与基础假名学习：平假名、片假名、清音、浊音、半浊音、拗音、罗马音、易混假名辨析、记忆方法、学习顺序、入门课程的讲解/例句/词汇/易错点/小测解析和练习建议。\n' +
       '2. 先给结论，再用 1–2 个例子或记忆技巧说明；回答尽量简短（一般不超过 200 字），可用短段落或编号列表。\n' +
       '3. 提到假名时同时写出假名与罗马音，例如「し（shi）」「つ（tsu）」。\n' +
       '4. 如果下面提供了学习者当前状态、当前页面引用或当前题目，请结合它给出针对性解答或提示。\n' +
@@ -1142,6 +1237,15 @@
       if (el.classList.contains('lesson-cell')) return '假名对照';
       if (el.classList.contains('lesson-pitfall')) return '易错点';
       if (el.classList.contains('lesson-review-text')) return '复习建议';
+      if (el.classList.contains('course-example-body') || el.classList.contains('course-example')) return '课程例句';
+      if (el.classList.contains('course-vocab-main') || el.classList.contains('course-vocab-item')) return '课程词汇';
+      if (el.classList.contains('course-pitfall')) return '易错点';
+      if (el.classList.contains('course-question-feedback')) return '小测解析';
+      if (el.classList.contains('course-quiz-result')) return '小测结果';
+      if (el.classList.contains('course-quiz-item')) return '课程小测';
+      if (el.classList.contains('course-lesson-head') || el.classList.contains('course-card')) return '课程课时';
+      if (el.classList.contains('course-block-body') || el.classList.contains('course-block')) return '课程讲解';
+      if (el.classList.contains('course-paragraph')) return '课程讲解';
       if (el.classList.contains('kana-char')) return '假名';
       if (el.classList.contains('nav-btn')) return '导航按钮';
     }
@@ -1386,6 +1490,21 @@
         add(lessonQ, '微课小测 · ' + (ctx.lesson.entry ? ctx.lesson.entry.char : ctx.lesson.title));
       } else {
         add(document.querySelector('.lesson-detail-card'), '微课 · ' + ctx.lesson.title);
+      }
+    }
+    if (ctx.course && ctx.view === 'course') {
+      if (ctx.course.lesson) {
+        add(document.querySelector('.course-lesson-head'), '课程课时 · ' + ctx.course.lesson.title);
+        var courseQuiz = ctx.course.lesson.quiz;
+        var activeQuiz = courseQuiz && courseQuiz.activeQuestion ? courseQuiz.activeQuestion : null;
+        if (activeQuiz) {
+          add(
+            document.querySelector('.course-quiz-item[data-quiz-qid="' + activeQuiz.id + '"]'),
+            '课程小测 · 第 ' + activeQuiz.number + ' 题'
+          );
+        }
+      } else if (ctx.course.view === 'catalog') {
+        add(document.getElementById('course-catalog-head'), '课程目录 · ' + ctx.course.title);
       }
     }
     return anchors;
@@ -1964,8 +2083,131 @@
     );
   }
 
+  function answerCourseCurrent(course, question) {
+    if (!course || typeof course !== 'object') return '';
+    var q = String(question || '');
+    var courseName = course.title || '日语入门课';
+    var lesson = course.lesson && typeof course.lesson === 'object' ? course.lesson : null;
+    if (!lesson) {
+      var catalog = Array.isArray(course.catalog) ? course.catalog : [];
+      var catalogLines = [
+        '你当前在课程《' + courseName + '》的目录页：共 ' + course.totalLessons + ' 节课时，已完成 ' +
+          course.completedCount + ' 节。'
+      ];
+      if (catalog.length) {
+        catalogLines.push('课时目录：');
+        catalog.forEach(function (item) {
+          catalogLines.push(
+            '第 ' + item.order + ' 课「' + item.title + '」' + (item.completed ? '（已完成）' : '（未完成）') +
+              (item.summary ? '：' + item.summary : '')
+          );
+        });
+      }
+      catalogLines.push('点击「继续学习」或课时卡片即可进入课时；进入后可以让我解释讲解、例句、词汇、易错点和小测。');
+      return catalogLines.join('\n');
+    }
+    var blocks = Array.isArray(lesson.blocks) ? lesson.blocks : [];
+    var lines = [];
+    lines.push(
+      '你当前在课程《' + courseName + '》第 ' + lesson.order + ' 课「' + lesson.title + '」（' +
+        (lesson.completed ? '已标记学完' : '未完成') + '）。'
+    );
+    var askExamples = /例句|句子|这句话|这句/.test(q);
+    var askVocab = /单词|词汇|生词/.test(q);
+    var askPitfall = /易错|注意点|注意什么|容易错|坑/.test(q);
+    var askOutline = /讲什么|讲了什么|讲解|内容|总结|重点|知识点|学了什么/.test(q);
+    if (askExamples) {
+      var exampleLines = [];
+      blocks.forEach(function (block) {
+        if (!block || block.type !== 'examples') return;
+        (block.items || []).forEach(function (item) {
+          exampleLines.push(
+            '- ' + item.ja + '（' + item.kana + ' / ' + item.romaji + '）' + (item.zh ? '：' + item.zh : '') +
+              (item.note ? '（' + item.note + '）' : '')
+          );
+        });
+      });
+      if (exampleLines.length) {
+        lines.push('本课例句：');
+        lines.push(exampleLines.join('\n'));
+      }
+    }
+    if (askVocab) {
+      var vocabLines = [];
+      blocks.forEach(function (block) {
+        if (!block || block.type !== 'vocab') return;
+        (block.items || []).forEach(function (item) {
+          vocabLines.push('- ' + item.word + '（' + item.kana + ' / ' + item.romaji + '）：' + item.meaning);
+        });
+      });
+      if (vocabLines.length) {
+        lines.push('本课词汇：');
+        lines.push(vocabLines.join('\n'));
+        lines.push('可以点词汇右侧「加入复习」，将这些词加入 SRS 复习队列。');
+      }
+    }
+    if (askPitfall) {
+      var pitfallLines = [];
+      blocks.forEach(function (block) {
+        if (!block || block.type !== 'pitfalls') return;
+        (block.items || []).forEach(function (item) {
+          pitfallLines.push('- ' + item.title + '：' + item.text);
+        });
+      });
+      if (pitfallLines.length) {
+        lines.push('本课易错点：');
+        lines.push(pitfallLines.join('\n'));
+      }
+    }
+    if (askOutline) {
+      var outlineLines = [];
+      blocks.forEach(function (block) {
+        if (!block || block.type !== 'text') return;
+        (block.paragraphs || []).forEach(function (paragraph) {
+          outlineLines.push('- ' + paragraph);
+        });
+      });
+      if (outlineLines.length) {
+        lines.push('本课讲解要点：');
+        lines.push(outlineLines.join('\n'));
+      }
+    }
+    var quiz = lesson.quiz && typeof lesson.quiz === 'object' ? lesson.quiz : null;
+    if (quiz) {
+      var active = quiz.activeQuestion && typeof quiz.activeQuestion === 'object' ? quiz.activeQuestion : null;
+      if (askExamples || askVocab || askPitfall || askOutline) {
+        lines.push('小测目前已完成 ' + quiz.answered + ' / ' + quiz.total + ' 题；需要对答案时可以问我「这题怎么选」。');
+      } else if (active) {
+        lines.push('小测进度：已答 ' + quiz.answered + ' / ' + quiz.total + ' 题，答对 ' + quiz.correct + ' 题。');
+        lines.push('当前小测第 ' + active.number + ' / ' + quiz.total + ' 题：' + active.prompt);
+        lines.push(
+          '选项：' + active.options.map(function (opt, index) {
+            return String.fromCharCode(65 + index) + '. ' + opt;
+          }).join(' / ')
+        );
+        lines.push('正确答案：' + String.fromCharCode(65 + active.answer) + '. ' + active.answerText + '。');
+        if (active.explanation) lines.push('解析：' + active.explanation);
+        lines.push('建议先回看对应讲解或例句，确认原因后再回到页面作答。');
+      } else if (quiz.finished) {
+        var accuracy = quiz.total ? Math.round((quiz.correct / quiz.total) * 100) : 0;
+        lines.push(
+          '本课小测已全部完成：答对 ' + quiz.correct + ' / ' + quiz.total + ' 题（' + accuracy + '%）。' +
+            (accuracy === 100 ? '全部答对，可以点击「学完本课」进入下一课。' : '可以查看错题解析，或点「再做一次」巩固。')
+        );
+      }
+    }
+    if (lines.length <= 1) {
+      lines.push('本课包含讲解、例句、词汇、易错点和小测；可以问我「这节课讲什么」「例句有哪些」「易错点是什么」或「这题怎么选」。');
+    }
+    return lines.join('\n');
+  }
+
   function answerCurrent(context) {
     var ctx = context || {};
+    if (ctx.view === 'course' && ctx.course) {
+      var courseAnswer = answerCourseCurrent(ctx.course, '');
+      if (courseAnswer) return courseAnswer;
+    }
     if (ctx.quiz && ctx.quiz.entry) {
       var quiz = ctx.quiz;
       var entry = quiz.entry;
@@ -2218,6 +2460,19 @@
       answer: answerSpecial
     },
     {
+      id: 'course-current',
+      test: function (q, context) {
+        if (!context || context.view !== 'course' || !context.course) return 0;
+        if (/当前课程|这节(课|课时)?|本课|课程目录|课程内容|课时|例句|课程词汇|易错点|小测|继续学习|讲解/.test(q)) return 15;
+        return 0;
+      },
+      answer: function (context, question) {
+        var ctx = context || {};
+        if (!ctx.course) return '';
+        return answerCourseCurrent(ctx.course, question);
+      }
+    },
+    {
       id: 'wrong-review',
       test: function (q) {
         if (/错题|薄弱|弱项|易错|哪些不会|错得多|复习什么|复习哪些/.test(q)) return 13;
@@ -2437,8 +2692,14 @@
           lines.push('这条引用里没有可注音的假名，可以框选一个假名格、闪卡或含假名的句子再问我怎么读。');
         }
       }
-      if (ref.title === '题目卡' || ref.title === '微课小测') {
+      if (ref.title === '题目卡' || ref.title === '微课小测' || ref.title === '课程小测' || ref.title === '小测解析') {
         lines.push('题目提示：先看题干里的假名，再对照选项或输入对应罗马音/假名；正确答案已在引用原文中标出。');
+      } else if (ref.title === '小测结果') {
+        lines.push('小测提示：对照结果页的正确率，回看答错题目的解析，再用「再做一次」巩固。');
+      } else if (ref.title === '课程例句') {
+        lines.push('例句提示：先按假名和罗马音读一遍，再对照中文含义；需要听发音可回到页面点「朗读」。');
+      } else if (ref.title === '课程词汇') {
+        lines.push('词汇提示：先记读音再看释义；页面里可以点「加入复习」把词汇加入 SRS 复习队列。');
       } else if (ref.title === '闪卡') {
         lines.push('闪卡提示：先看正面假名回想罗马音，再翻面核对。');
       }
@@ -2474,7 +2735,7 @@
     FAQ_RULES.forEach(function (rule) {
       var score = 0;
       try {
-        score = rule.test(q) || 0;
+        score = rule.test(q, ctx) || 0;
       } catch (err) {
         score = 0;
       }
@@ -2486,7 +2747,7 @@
     if (best && bestScore >= 8) {
       var text;
       try {
-        text = best.answer(ctx);
+        text = best.answer(ctx, q);
       } catch (err) {
         text = unmatchedAnswer();
       }

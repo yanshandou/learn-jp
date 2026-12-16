@@ -39,6 +39,7 @@
       </a>
       <nav class="main-nav" aria-label="主导航">
         <button type="button" class="nav-btn is-active" data-view="chart">五十音图</button>
+        <button type="button" class="nav-btn" data-view="course">课程</button>
         <button type="button" class="nav-btn" data-view="practice">练习</button>
         <button type="button" class="nav-btn" data-view="progress">学习记录</button>
         <button type="button" class="nav-sound" id="sound-toggle" aria-pressed="true" aria-label="提示音开关" title="提示音：开">
@@ -140,6 +141,13 @@
       </div>
     </section>
 
+
+    <section class="view" id="view-course" hidden>
+      <div class="container">
+        <div id="course-app"></div>
+      </div>
+    </section>
+
     <section class="view" id="view-practice" hidden>
       <div class="container">
         <div class="page-head" id="practice-head">
@@ -217,6 +225,7 @@
         <div id="memory-screen" hidden></div>
         <div id="build-screen" hidden></div>
         <div id="lesson-screen" hidden></div>
+        <div id="vocab-review-screen" hidden></div>
       </div>
     </section>
 
@@ -449,6 +458,7 @@
   </noscript>
 
   <script src="js/data.js"></script>
+  <script src="js/content.js"></script>
   <script src="js/score.js"></script>
   <script src="js/live.js"></script>
   <script src="js/tutor.js"></script>
