@@ -5,6 +5,8 @@
   var ALL = KANA.entries;
   var BY_ID = KANA.byId;
   var STORE_KEY = 'kanacho:v1';
+  var CLOUD_KEY = 'kanacho:cloud:v1';
+  var CLOUD_TIMEOUT_MS = 15000;
 
   var SCRIPT_LABEL = { hira: '平假名', kata: '片假名', mixed: '混合' };
   var TYPE_LABEL = { seion: '清音', dakuon: '浊音 · 半浊音', yoon: '拗音' };
@@ -412,6 +414,9 @@
     timer: null,
     speechLab: null,
     leaderboardFilter: 'all',
+    leaderboardScope: 'personal',
+    cloudForm: { serverUrl: null, username: '' },
+    cloudBoard: { mode: 'all', loading: false, error: '', items: [], loadedMode: null, seq: 0 },
     audioCtx: null
   };
 
@@ -428,6 +433,7 @@
   var recordingSecure = location.protocol !== 'file:' && window.isSecureContext !== false;
 
   var store = loadStore();
+  var cloud = loadCloud();
 
   function $(selector, root) {
     return (root || document).querySelector(selector);
@@ -486,10 +492,10 @@
     };
   }
 
-  function loadStore() {
+  function loadStore(rawOverride) {
     var fresh = defaultStore();
     try {
-      var raw = window.localStorage.getItem(STORE_KEY);
+      var raw = typeof rawOverride === 'string' ? rawOverride : window.localStorage.getItem(STORE_KEY);
       if (!raw) return fresh;
       var parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return fresh;
@@ -933,6 +939,7 @@
     store.records.push(record);
     if (store.records.length > 300) store.records = store.records.slice(-300);
     saveStore();
+    if (isCloudLoggedIn()) submitScoreRecord(record);
     return record;
   }
 
@@ -3887,6 +3894,673 @@
     }
   }
 
+  /* ---------------- Cloud account & sync ---------------- */
+
+  function defaultCloud() {
+    return {
+      serverUrl: '',
+      token: '',
+      user: null,
+      expiresAt: '',
+      lastSyncAt: '',
+      busy: false,
+      message: null,
+      autoMessage: ''
+    };
+  }
+
+  function loadCloud() {
+    var fresh = defaultCloud();
+    try {
+      var raw = window.localStorage.getItem(CLOUD_KEY);
+      if (!raw) return fresh;
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return fresh;
+      fresh.serverUrl = typeof parsed.serverUrl === 'string' ? parsed.serverUrl.slice(0, 300) : '';
+      fresh.token = typeof parsed.token === 'string' ? parsed.token.slice(0, 256) : '';
+      if (
+        parsed.user &&
+        typeof parsed.user === 'object' &&
+        typeof parsed.user.username === 'string' &&
+        parsed.user.username
+      ) {
+        fresh.user = { id: parsed.user.id || 0, username: parsed.user.username.slice(0, 40) };
+      }
+      fresh.expiresAt = typeof parsed.expiresAt === 'string' ? parsed.expiresAt : '';
+      fresh.lastSyncAt = typeof parsed.lastSyncAt === 'string' ? parsed.lastSyncAt : '';
+      if (!fresh.token || !fresh.user) {
+        fresh.token = '';
+        fresh.user = null;
+        fresh.expiresAt = '';
+        fresh.lastSyncAt = '';
+      }
+      return fresh;
+    } catch (err) {
+      return fresh;
+    }
+  }
+
+  function saveCloud() {
+    try {
+      window.localStorage.setItem(
+        CLOUD_KEY,
+        JSON.stringify({
+          serverUrl: cloud.serverUrl,
+          token: cloud.token,
+          user: cloud.user,
+          expiresAt: cloud.expiresAt,
+          lastSyncAt: cloud.lastSyncAt
+        })
+      );
+    } catch (err) {
+      /* 浏览器存储不可用时仅保留本次会话 */
+    }
+  }
+
+  function isCloudLoggedIn() {
+    return !!(cloud.token && cloud.user && cloud.user.username);
+  }
+
+  function clearCloudSessionLocal() {
+    cloud.token = '';
+    cloud.user = null;
+    cloud.expiresAt = '';
+    cloud.lastSyncAt = '';
+    cloud.autoMessage = '';
+    saveCloud();
+  }
+
+  function normalizeServerUrl(raw) {
+    var text = typeof raw === 'string' ? raw.trim() : '';
+    if (!text) return '';
+    if (/\s/.test(text)) throw new Error('服务器地址不能包含空白字符。');
+    if (text.indexOf('//') === 0) throw new Error('服务器地址格式不正确。');
+    if (text.charAt(0) === '/') return text.replace(/\/+$/, '');
+    if (/^https?:\/\//i.test(text)) {
+      var stripped = text.replace(/\/+$/, '');
+      if (!/^https?:\/\/[^\/]+/i.test(stripped)) throw new Error('服务器地址格式不正确。');
+      return stripped;
+    }
+    if (/^[a-z][a-z0-9+.\-]*:\/\//i.test(text)) {
+      throw new Error('服务器地址仅支持 http 或 https。');
+    }
+    if (/^[a-z][a-z0-9+.\-]*:/i.test(text) && !/^[a-z0-9.\-]+:\d+(?:[\/?#]|$)/i.test(text)) {
+      throw new Error('服务器地址仅支持 http 或 https。');
+    }
+    var scheme = location.protocol === 'http:' || location.protocol === 'https:' ? location.protocol : 'http:';
+    return scheme + '//' + text.replace(/\/+$/, '');
+  }
+
+  function cloudApiBase() {
+    return cloud.serverUrl || '';
+  }
+
+  function cloudDisplayServer() {
+    return cloud.serverUrl || '同源（当前站点）';
+  }
+
+  function makeCloudError(message, status, code) {
+    var err = new Error(message);
+    err.userMessage = message;
+    err.status = status || 0;
+    err.code = code || 'cloud_error';
+    return err;
+  }
+
+  function cloudErrorMessage(err) {
+    if (err && err.userMessage) return err.userMessage;
+    return '云端操作失败，请稍后重试。';
+  }
+
+  function extractCloudError(data, status) {
+    if (data && typeof data === 'object') {
+      if (data.error && typeof data.error === 'object' && typeof data.error.message === 'string' && data.error.message.trim()) {
+        return data.error.message.trim().slice(0, 240);
+      }
+      if (typeof data.error === 'string' && data.error.trim()) return data.error.trim().slice(0, 240);
+      if (typeof data.detail === 'string' && data.detail.trim()) return data.detail.trim().slice(0, 240);
+    }
+    var map = {
+      400: '请求参数有误。',
+      401: '请先登录或登录已过期。',
+      403: '没有权限执行此操作。',
+      404: '接口不存在，请检查服务器地址。',
+      409: '请求发生冲突，请稍后重试。',
+      413: '数据超过服务器大小上限。',
+      422: '请求参数格式不正确。',
+      500: '云端服务器内部错误，请稍后重试。',
+      502: '云端服务暂时不可用。',
+      503: '云端服务暂时不可用，请检查数据库或稍后重试。',
+      504: '云端服务器响应超时。'
+    };
+    return map[status] || '请求失败（HTTP ' + status + '）。';
+  }
+
+  function cloudRequest(method, path, body, opts) {
+    opts = opts || {};
+    var headers = { Accept: 'application/json' };
+    var fetchOpts = { method: method, headers: headers };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      fetchOpts.body = JSON.stringify(body);
+    }
+    if (opts.auth && cloud.token) headers.Authorization = 'Bearer ' + cloud.token;
+    var timer = null;
+    if (typeof window.AbortController !== 'undefined') {
+      var controller = new window.AbortController();
+      fetchOpts.signal = controller.signal;
+      timer = window.setTimeout(function () {
+        try {
+          controller.abort();
+        } catch (err) {
+          /* 忽略取消失败 */
+        }
+      }, CLOUD_TIMEOUT_MS);
+    }
+    var url = cloudApiBase() + path;
+    return Promise.resolve()
+      .then(function () {
+        return window.fetch(url, fetchOpts);
+      })
+      .then(function (response) {
+        if (!response) throw makeCloudError('云端服务器没有返回响应。', 0, 'format');
+        return response.text().then(function (text) {
+          var data = null;
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch (err) {
+            data = null;
+          }
+          if (!response.ok) {
+            var message = extractCloudError(data, response.status);
+            if (opts.auth && response.status === 401) {
+              var wasLogged = isCloudLoggedIn();
+              clearCloudSessionLocal();
+              if (wasLogged && app.view === 'progress') {
+                cloud.message = { tone: 'error', text: message };
+                refreshCloudPanel();
+              }
+            }
+            throw makeCloudError(message, response.status, data && data.error ? data.error.code : '');
+          }
+          if (data === null) throw makeCloudError('云端服务器返回了无法解析的数据。', response.status, 'format');
+          return data;
+        });
+      })
+      .catch(function (err) {
+        if (err && err.userMessage) throw err;
+        if (err && (err.name === 'AbortError' || err.code === 20)) {
+          throw makeCloudError('请求超时，请检查网络后重试。', 0, 'timeout');
+        }
+        throw makeCloudError('无法连接云端服务器，请检查服务器地址和网络。', 0, 'network');
+      })
+      .then(
+        function (value) {
+          if (timer) window.clearTimeout(timer);
+          return value;
+        },
+        function (err) {
+          if (timer) window.clearTimeout(timer);
+          throw err;
+        }
+      );
+  }
+
+  function formatCloudBytes(bytes) {
+    var value = Number(bytes);
+    if (!isFinite(value) || value < 0) value = 0;
+    if (value >= 1048576) return (value / 1048576).toFixed(1) + ' MB';
+    if (value >= 1024) return (value / 1024).toFixed(1) + ' KB';
+    return Math.round(value) + ' B';
+  }
+
+  function setCloudMessage(tone, text) {
+    cloud.message = text ? { tone: tone || 'info', text: text } : null;
+    var el = $('#cloud-message');
+    if (!el) return;
+    var safeTone = tone === 'ok' || tone === 'error' || tone === 'info' ? tone : '';
+    el.textContent = text || '';
+    el.className = 'cloud-message' + (text && safeTone ? ' is-' + safeTone : '');
+  }
+
+  function currentServerInputValue() {
+    var input = $('#cloud-server-url');
+    if (input) return input.value;
+    return app.cloudForm.serverUrl !== null ? app.cloudForm.serverUrl : cloud.serverUrl;
+  }
+
+  function refreshCloudPanel() {
+    var logged = isCloudLoggedIn();
+    var busy = !!cloud.busy;
+    var status = $('#cloud-status');
+    if (status) {
+      status.textContent = busy
+        ? '处理中…'
+        : logged
+          ? '已登录 · ' + cloud.user.username
+          : '未登录 · 本地模式';
+      status.dataset.state = busy ? 'busy' : logged ? 'logged-in' : 'logged-out';
+      status.className = 'cloud-status' + (logged ? ' is-logged-in' : '') + (busy ? ' is-busy' : '');
+    }
+    var authBox = $('#cloud-auth-box');
+    if (authBox) authBox.hidden = logged;
+    var accountBox = $('#cloud-account-box');
+    if (accountBox) accountBox.hidden = !logged;
+    var serverInput = $('#cloud-server-url');
+    if (serverInput) serverInput.disabled = logged || busy;
+    var saveServer = $('#cloud-save-server');
+    if (saveServer) saveServer.disabled = logged || busy;
+    ['#cloud-login', '#cloud-register', '#cloud-upload', '#cloud-restore', '#cloud-logout'].forEach(function (selector) {
+      var button = $(selector);
+      if (button) button.disabled = busy;
+    });
+    var current = $('#cloud-server-current');
+    if (current) current.textContent = '当前接口：' + cloudDisplayServer();
+    var lastSync = $('#cloud-last-sync');
+    if (lastSync) {
+      lastSync.textContent = cloud.lastSyncAt
+        ? '最近同步：' + formatRecordDate(cloud.lastSyncAt)
+        : '尚未同步过进度';
+    }
+    var auto = $('#cloud-auto-status');
+    if (auto) auto.textContent = cloud.autoMessage || '';
+    var msg = $('#cloud-message');
+    if (msg) {
+      var m = cloud.message;
+      var tone = m && m.tone && /^(ok|error|info)$/.test(m.tone) ? m.tone : '';
+      msg.textContent = m && m.text ? m.text : '';
+      msg.className = 'cloud-message' + (m && m.text && tone ? ' is-' + tone : '');
+    }
+  }
+
+  function renderCloudAccount() {
+    var logged = isCloudLoggedIn();
+    var busy = !!cloud.busy;
+    var serverVal = app.cloudForm.serverUrl !== null ? app.cloudForm.serverUrl : cloud.serverUrl;
+    var usernameVal = app.cloudForm.username || '';
+    var m = cloud.message;
+    var tone = m && m.tone && /^(ok|error|info)$/.test(m.tone) ? m.tone : '';
+    var msgClass = 'cloud-message' + (m && m.text && tone ? ' is-' + tone : '');
+    var statusText = busy
+      ? '处理中…'
+      : logged
+        ? '已登录 · ' + cloud.user.username
+        : '未登录 · 本地模式';
+    var statusState = busy ? 'busy' : logged ? 'logged-in' : 'logged-out';
+    var statusClass = 'cloud-status' + (logged ? ' is-logged-in' : '') + (busy ? ' is-busy' : '');
+    var lastSyncText = cloud.lastSyncAt
+      ? '最近同步：' + formatRecordDate(cloud.lastSyncAt)
+      : '尚未同步过进度';
+
+    return (
+      '<section class="panel cloud-panel" id="cloud-account" aria-labelledby="cloud-account-title">' +
+      '<div class="panel-head cloud-head">' +
+      '<div><h2 id="cloud-account-title">云端账号</h2>' +
+      '<p class="panel-sub">可选：登录后同步进度、参与全站排行榜；不登录则保持纯本地模式</p></div>' +
+      '<span class="' + statusClass + '" id="cloud-status" data-state="' + statusState + '" role="status" aria-live="polite">' + esc(statusText) + '</span>' +
+      '</div>' +
+      '<div class="cloud-server-row">' +
+      '<label class="cloud-field cloud-server-field" for="cloud-server-url"><span>服务器地址</span>' +
+      '<input type="text" id="cloud-server-url" placeholder="留空使用当前站点地址（同源）" autocomplete="off" spellcheck="false" value="' + escAttr(serverVal) + '"' + (logged || busy ? ' disabled' : '') + '>' +
+      '</label>' +
+      '<button type="button" class="btn btn-soft btn-xs" id="cloud-save-server"' + (logged || busy ? ' disabled' : '') + '>保存地址</button>' +
+      '<span class="cloud-server-current" id="cloud-server-current">当前接口：' + esc(cloudDisplayServer()) + '</span>' +
+      '</div>' +
+      '<form class="cloud-auth" id="cloud-auth-box" autocomplete="on"' + (logged ? ' hidden' : '') + '>' +
+      '<label class="cloud-field" for="cloud-username"><span>用户名</span>' +
+      '<input type="text" id="cloud-username" name="username" maxlength="20" placeholder="2–20 位中文、字母、数字、下划线或短横线" autocomplete="username" spellcheck="false" value="' + escAttr(usernameVal) + '"' + (busy ? ' disabled' : '') + '>' +
+      '</label>' +
+      '<label class="cloud-field" for="cloud-password"><span>密码</span>' +
+      '<input type="password" id="cloud-password" name="password" maxlength="128" placeholder="至少 6 位" autocomplete="current-password"' + (busy ? ' disabled' : '') + '>' +
+      '</label>' +
+      '<div class="cloud-actions">' +
+      '<button type="submit" class="btn btn-primary btn-xs" id="cloud-login"' + (busy ? ' disabled' : '') + '>登录</button>' +
+      '<button type="button" class="btn btn-soft btn-xs" id="cloud-register"' + (busy ? ' disabled' : '') + '>注册并登录</button>' +
+      '</div>' +
+      '</form>' +
+      '<div class="cloud-account-box" id="cloud-account-box"' + (logged ? '' : ' hidden') + '>' +
+      '<p class="cloud-user-line"><strong>登录状态：</strong><span id="cloud-user-name">' +
+      (logged ? '已登录 · ' + esc(cloud.user.username) : '未登录') +
+      '</span><span class="cloud-last-sync" id="cloud-last-sync">' + esc(lastSyncText) + '</span></p>' +
+      '<div class="cloud-actions">' +
+      '<button type="button" class="btn btn-primary btn-xs" id="cloud-upload"' + (busy ? ' disabled' : '') + '>上传进度到云端</button>' +
+      '<button type="button" class="btn btn-soft btn-xs" id="cloud-restore"' + (busy ? ' disabled' : '') + '>从云端恢复</button>' +
+      '<button type="button" class="btn btn-ghost btn-xs" id="cloud-logout"' + (busy ? ' disabled' : '') + '>退出登录</button>' +
+      '</div>' +
+      '</div>' +
+      '<p class="' + msgClass + '" id="cloud-message" role="status" aria-live="polite">' + (m && m.text ? esc(m.text) : '') + '</p>' +
+      '<p class="cloud-auto-status" id="cloud-auto-status" aria-live="polite">' + esc(cloud.autoMessage || '') + '</p>' +
+      '<p class="cloud-note">未登录时所有功能与数据仍只保存在本机浏览器；登录令牌保存在本机浏览器，仅在你主动操作云端或完成练习时访问所配置的接口（默认同源）。</p>' +
+      '</section>'
+    );
+  }
+
+  function cloudAuth(mode) {
+    if (cloud.busy) return;
+    var usernameEl = $('#cloud-username');
+    var passwordEl = $('#cloud-password');
+    var username = usernameEl ? usernameEl.value.trim() : (app.cloudForm.username || '').trim();
+    var password = passwordEl ? passwordEl.value : '';
+    if (!username || !password) {
+      setCloudMessage('error', '请输入用户名和密码。');
+      return;
+    }
+    var serverUrl;
+    try {
+      serverUrl = normalizeServerUrl(currentServerInputValue());
+    } catch (err) {
+      setCloudMessage('error', err.message);
+      return;
+    }
+    cloud.serverUrl = serverUrl;
+    app.cloudForm.serverUrl = null;
+    app.cloudForm.username = username;
+    saveCloud();
+    cloud.busy = true;
+    setCloudMessage('info', mode === 'register' ? '正在注册…' : '正在登录…');
+    refreshCloudPanel();
+    var path = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
+    cloudRequest('POST', path, { username: username, password: password }, { auth: false })
+      .then(function (data) {
+        if (
+          !data ||
+          typeof data.token !== 'string' ||
+          !data.token ||
+          !data.user ||
+          typeof data.user.username !== 'string' ||
+          !data.user.username
+        ) {
+          throw makeCloudError('服务器返回的登录数据不完整。', 0, 'format');
+        }
+        cloud.token = data.token;
+        cloud.user = { id: data.user.id || 0, username: data.user.username };
+        cloud.expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : '';
+        cloud.lastSyncAt = '';
+        cloud.busy = false;
+        cloud.autoMessage = '';
+        app.cloudForm.username = '';
+        saveCloud();
+        setCloudMessage('ok', (mode === 'register' ? '注册成功，已登录：' : '登录成功：') + cloud.user.username);
+        renderProgress();
+      })
+      .catch(function (err) {
+        cloud.busy = false;
+        setCloudMessage('error', cloudErrorMessage(err));
+        refreshCloudPanel();
+      });
+  }
+
+  function finishCloudLogout(message, tone) {
+    clearCloudSessionLocal();
+    cloud.busy = false;
+    app.cloudBoard.seq += 1;
+    app.cloudBoard.loading = false;
+    app.cloudBoard.error = '';
+    app.cloudBoard.items = [];
+    app.cloudBoard.loadedMode = null;
+    app.cloudForm.username = '';
+    saveCloud();
+    setCloudMessage(tone || 'ok', message);
+    renderProgress();
+  }
+
+  function cloudLogout() {
+    if (cloud.busy) return;
+    if (!isCloudLoggedIn()) return;
+    cloud.busy = true;
+    setCloudMessage('info', '正在退出登录…');
+    refreshCloudPanel();
+    cloudRequest('POST', '/api/auth/logout', {}, { auth: true })
+      .then(function () {
+        finishCloudLogout('已退出登录。', 'ok');
+      })
+      .catch(function (err) {
+        if (err && err.status === 401) {
+          finishCloudLogout('已退出登录。', 'ok');
+        } else {
+          finishCloudLogout('已退出本地登录（无法连接云端服务器，远端会话可能仍然有效）。', 'info');
+        }
+      });
+  }
+
+  function saveCloudServer() {
+    if (cloud.busy || isCloudLoggedIn()) return;
+    var normalized;
+    try {
+      normalized = normalizeServerUrl(currentServerInputValue());
+    } catch (err) {
+      setCloudMessage('error', err.message);
+      return;
+    }
+    cloud.serverUrl = normalized;
+    app.cloudForm.serverUrl = null;
+    saveCloud();
+    setCloudMessage(
+      'ok',
+      cloud.serverUrl ? '服务器地址已保存。' : '已恢复为同源地址（当前站点）。'
+    );
+    renderProgress();
+  }
+
+  function cloudUpload() {
+    if (cloud.busy) return;
+    if (!isCloudLoggedIn()) {
+      setCloudMessage('error', '请先登录云端账号。');
+      return;
+    }
+    cloud.busy = true;
+    setCloudMessage('info', '正在上传进度…');
+    refreshCloudPanel();
+    cloudRequest(
+      'PUT',
+      '/api/sync',
+      { data: store, clientUpdatedAt: new Date().toISOString() },
+      { auth: true }
+    )
+      .then(function (data) {
+        cloud.busy = false;
+        cloud.lastSyncAt =
+          data && typeof data.updatedAt === 'string' && data.updatedAt
+            ? data.updatedAt
+            : new Date().toISOString();
+        saveCloud();
+        var bytesText = data && typeof data.bytes === 'number' ? '（' + formatCloudBytes(data.bytes) + '）' : '';
+        setCloudMessage('ok', '进度已上传到云端' + bytesText + '。');
+        refreshCloudPanel();
+      })
+      .catch(function (err) {
+        cloud.busy = false;
+        setCloudMessage('error', '上传失败：' + cloudErrorMessage(err));
+        refreshCloudPanel();
+      });
+  }
+
+  function applyRestoredStore(data, updatedAt) {
+    stopTimer();
+    resetSpeechLab();
+    store = loadStore(JSON.stringify(data));
+    saveStore();
+    app.quiz = null;
+    app.flash = null;
+    app.memory = null;
+    app.build = null;
+    app.lesson = null;
+    app.chartRevealed = {};
+    app.leaderboardFilter = 'all';
+    app.practiceScreen = 'setup';
+    app.cloudBoard.seq += 1;
+    app.cloudBoard.loading = false;
+    app.cloudBoard.error = '';
+    app.cloudBoard.items = [];
+    app.cloudBoard.loadedMode = null;
+    cloud.busy = false;
+    cloud.autoMessage = '';
+    cloud.lastSyncAt =
+      typeof updatedAt === 'string' && updatedAt ? updatedAt : cloud.lastSyncAt;
+    saveCloud();
+    setCloudMessage('ok', '已从云端恢复学习进度。');
+    renderChart();
+    updateSoundUI();
+    renderPracticeSettings();
+    syncPracticeScreen();
+    if (app.leaderboardScope === 'global') ensureGlobalLeaderboard(true);
+    renderProgress();
+  }
+
+  function cloudRestore() {
+    if (cloud.busy) return;
+    if (!isCloudLoggedIn()) {
+      setCloudMessage('error', '请先登录云端账号。');
+      return;
+    }
+    cloud.busy = true;
+    setCloudMessage('info', '正在读取云端进度…');
+    refreshCloudPanel();
+    cloudRequest('GET', '/api/sync', undefined, { auth: true })
+      .then(function (data) {
+        cloud.busy = false;
+        if (!data || data.data === null || data.data === undefined) {
+          setCloudMessage('error', '云端还没有保存的进度。');
+          refreshCloudPanel();
+          return;
+        }
+        if (typeof data.data !== 'object' || Array.isArray(data.data)) {
+          throw makeCloudError('云端进度数据格式不正确。', 0, 'format');
+        }
+        if (!window.confirm('从云端恢复将覆盖当前浏览器里的学习进度，确定继续吗？')) {
+          setCloudMessage('info', '已取消恢复。');
+          refreshCloudPanel();
+          return;
+        }
+        applyRestoredStore(data.data, data.updatedAt);
+      })
+      .catch(function (err) {
+        cloud.busy = false;
+        setCloudMessage('error', '恢复失败：' + cloudErrorMessage(err));
+        refreshCloudPanel();
+      });
+  }
+
+  function submitScoreRecord(record) {
+    if (!isCloudLoggedIn() || !record) return;
+    cloudRequest(
+      'POST',
+      '/api/scores',
+      {
+        mode: record.category,
+        timeMs: record.timeMs,
+        accuracy: record.accuracy,
+        detail: record.detail || ''
+      },
+      { auth: true }
+    )
+      .then(function () {
+        cloud.autoMessage = '最近成绩已提交到全站排行榜（' + categoryLabel(record.category) + '）。';
+        refreshCloudPanel();
+      })
+      .catch(function (err) {
+        cloud.autoMessage = '最近成绩提交失败：' + cloudErrorMessage(err);
+        refreshCloudPanel();
+        toast(cloud.autoMessage);
+      });
+  }
+
+  function ensureGlobalLeaderboard(force) {
+    var mode = app.leaderboardFilter;
+    if (mode !== 'all' && CATEGORY_ORDER.indexOf(mode) === -1) mode = 'all';
+    if (!force && app.cloudBoard.loadedMode === mode && !app.cloudBoard.error) return;
+    loadGlobalLeaderboard(mode);
+  }
+
+  function loadGlobalLeaderboard(mode) {
+    var seq = app.cloudBoard.seq + 1;
+    app.cloudBoard.seq = seq;
+    app.cloudBoard.mode = mode;
+    app.cloudBoard.loading = true;
+    app.cloudBoard.error = '';
+    app.cloudBoard.loadedMode = null;
+    cloudRequest('GET', '/api/leaderboard?mode=' + encodeURIComponent(mode))
+      .then(function (data) {
+        if (seq !== app.cloudBoard.seq) return;
+        app.cloudBoard.items = data && Array.isArray(data.items) ? data.items.slice(0, 20) : [];
+        app.cloudBoard.loading = false;
+        app.cloudBoard.error = '';
+        app.cloudBoard.loadedMode = mode;
+        if (app.view === 'progress') renderProgress();
+      })
+      .catch(function (err) {
+        if (seq !== app.cloudBoard.seq) return;
+        app.cloudBoard.items = [];
+        app.cloudBoard.loading = false;
+        app.cloudBoard.error = cloudErrorMessage(err);
+        app.cloudBoard.loadedMode = null;
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function globalRankRow(item, rank) {
+    var mode = item && item.mode ? categoryLabel(item.mode) : '';
+    var detail = item && item.detail ? ' · ' + item.detail : '';
+    var title = (mode ? '模式：' + mode : '') + detail;
+    return (
+      '<li class="rank-row global-rank-row' + (rank <= 3 ? ' is-top' : '') + '" title="' + escAttr(title) + '">' +
+      '<span class="rank-no">' + rank + '</span>' +
+      '<span class="rank-user">' + esc(item && item.username ? item.username : '—') + '</span>' +
+      '<span class="rank-time">' + formatDuration(num(item && item.timeMs)) + '</span>' +
+      '<span class="rank-acc">' + Math.max(0, Math.min(100, Math.round(Number(item && item.accuracy) || 0))) + '%</span>' +
+      '<span class="rank-date">' + formatRecordDate(item && item.date) + '</span>' +
+      '</li>'
+    );
+  }
+
+  function renderGlobalLeaderboard() {
+    var board = app.cloudBoard;
+    var filter = app.leaderboardFilter;
+    if (filter !== 'all' && CATEGORY_ORDER.indexOf(filter) === -1) filter = 'all';
+    var chips =
+      '<button type="button" class="filter-chip' + (filter === 'all' ? ' is-active' : '') +
+      '" data-leaderboard="all" aria-pressed="' + (filter === 'all') + '">全部</button>';
+    CATEGORY_ORDER.forEach(function (category) {
+      chips +=
+        '<button type="button" class="filter-chip' + (filter === category ? ' is-active' : '') +
+        '" data-leaderboard="' + category + '" aria-pressed="' + (filter === category) + '">' +
+        esc(categoryLabel(category)) + '</button>';
+    });
+
+    var html =
+      '<div class="rank-filters" role="group" aria-label="全站排行榜筛选">' + chips + '</div>';
+
+    if (board.loading) {
+      html +=
+        '<div class="empty-state cloud-loading"><strong>正在加载全站排行榜…</strong>正在读取公开成绩，请稍候。</div>';
+      return html;
+    }
+    if (board.error) {
+      html +=
+        '<div class="empty-state cloud-error"><strong>无法加载全站排行榜</strong>' + esc(board.error) +
+        '<div><button type="button" class="btn btn-soft btn-xs" id="cloud-leaderboard-retry">重试</button></div></div>';
+      return html;
+    }
+    if (!board.items.length) {
+      html +=
+        '<div class="empty-state"><strong>全站还没有成绩</strong>登录云端账号并完成一组练习后，成绩会自动提交到这里。</div>';
+      return html;
+    }
+
+    var rows = board.items
+      .map(function (item, index) {
+        return globalRankRow(item, index + 1);
+      })
+      .join('');
+    html +=
+      '<div class="rank-group global-rank-group" data-category="' + escAttr(filter) + '">' +
+      '<div class="rank-group-head"><strong>' + esc(filter === 'all' ? '全部模式' : categoryLabel(filter)) + '</strong>' +
+      '<span>Top ' + board.items.length + ' · 每用户取最好成绩</span></div>' +
+      '<ol class="rank-list global-rank-list">' + rows + '</ol>' +
+      '</div>';
+    return html;
+  }
+
   /* ---------------- Progress ---------------- */
 
   function rankRow(record, rank) {
@@ -3915,6 +4589,7 @@
   }
 
   function renderLeaderboard() {
+    var scope = app.leaderboardScope === 'global' ? 'global' : 'personal';
     var records = store.records || [];
     var filter = app.leaderboardFilter;
     if (filter !== 'all' && CATEGORY_ORDER.indexOf(filter) === -1) {
@@ -3922,10 +4597,34 @@
       app.leaderboardFilter = 'all';
     }
 
+    var html =
+      '<div class="panel progress-panel leaderboard-panel" id="leaderboard">' +
+      '<div class="panel-head leaderboard-head">' +
+      '<div><h2>' + (scope === 'global' ? '全站排行榜' : '个人排行榜') + '</h2>' +
+      '<p class="panel-sub">' +
+      (scope === 'global'
+        ? '所有登录用户 · 每用户取最好成绩 · Top 20'
+        : '按模式分组，用时从短到长排序，只保存在本机') +
+      '</p></div>' +
+      '<div class="segmented leaderboard-switch" id="leaderboard-scope" role="group" aria-label="排行榜范围">' +
+      '<button type="button" data-leaderboard-scope="personal" class="' + (scope === 'personal' ? 'is-active' : '') + '" aria-pressed="' + (scope === 'personal') + '">个人榜</button>' +
+      '<button type="button" data-leaderboard-scope="global" class="' + (scope === 'global' ? 'is-active' : '') + '" aria-pressed="' + (scope === 'global') + '">全站榜</button>' +
+      '</div></div>';
+
+    if (scope === 'global') {
+      html += renderGlobalLeaderboard();
+      html += '</div>';
+      return html;
+    }
+
     var counts = {};
     records.forEach(function (record) {
       counts[record.category] = (counts[record.category] || 0) + 1;
     });
+    if (filter !== 'all' && !counts[filter]) {
+      filter = 'all';
+      app.leaderboardFilter = 'all';
+    }
 
     var chips =
       '<button type="button" class="filter-chip' + (filter === 'all' ? ' is-active' : '') +
@@ -3937,13 +4636,6 @@
         '" data-leaderboard="' + category + '" aria-pressed="' + (filter === category) + '">' +
         esc(categoryLabel(category)) + ' <span>' + counts[category] + '</span></button>';
     });
-
-    var html =
-      '<div class="panel progress-panel leaderboard-panel" id="leaderboard">' +
-      '<div class="panel-head">' +
-      '<div><h2>个人排行榜</h2>' +
-      '<p class="panel-sub">按模式分组，用时从短到长排序，只保存在本机</p></div>' +
-      '</div>';
 
     if (!records.length) {
       html +=
@@ -4002,6 +4694,7 @@
     var wrongItems = getWrongItems();
 
     var html =
+      renderCloudAccount() +
       '<div class="stats-grid">' +
       statCard('累计答题', stats.total, '题') +
       statCard('总正确率', accuracy === null ? '—' : accuracy + '%', stats.total ? '答对 ' + stats.correct + ' 题' : '暂无数据') +
@@ -4072,6 +4765,7 @@
       '</div>';
 
     $('#progress-content').innerHTML = html;
+    refreshCloudPanel();
   }
 
   function resetAll() {
@@ -4206,10 +4900,46 @@
   }
 
   function onProgressClick(event) {
+    var scopeButton = event.target.closest('[data-leaderboard-scope]');
+    if (scopeButton) {
+      var nextScope = scopeButton.dataset.leaderboardScope === 'global' ? 'global' : 'personal';
+      if (app.leaderboardScope !== nextScope) {
+        app.leaderboardScope = nextScope;
+        if (nextScope === 'global') ensureGlobalLeaderboard(true);
+        renderProgress();
+      }
+      return;
+    }
     var filterButton = event.target.closest('[data-leaderboard]');
     if (filterButton) {
       app.leaderboardFilter = filterButton.dataset.leaderboard;
+      if (app.leaderboardScope === 'global') ensureGlobalLeaderboard(true);
       renderProgress();
+      return;
+    }
+    if (event.target.closest('#cloud-leaderboard-retry')) {
+      ensureGlobalLeaderboard(true);
+      renderProgress();
+      return;
+    }
+    if (event.target.closest('#cloud-save-server')) {
+      saveCloudServer();
+      return;
+    }
+    if (event.target.closest('#cloud-register')) {
+      cloudAuth('register');
+      return;
+    }
+    if (event.target.closest('#cloud-upload')) {
+      cloudUpload();
+      return;
+    }
+    if (event.target.closest('#cloud-restore')) {
+      cloudRestore();
+      return;
+    }
+    if (event.target.closest('#cloud-logout')) {
+      cloudLogout();
       return;
     }
     var speakButton = event.target.closest('[data-speak]');
@@ -4232,6 +4962,20 @@
       if (window.confirm('确定重置全部学习进度吗？此操作无法恢复。')) {
         resetAll();
       }
+    }
+  }
+
+  function onProgressInput(event) {
+    var target = event.target;
+    if (!target) return;
+    if (target.id === 'cloud-server-url') app.cloudForm.serverUrl = target.value;
+    else if (target.id === 'cloud-username') app.cloudForm.username = target.value;
+  }
+
+  function onProgressSubmit(event) {
+    if (event.target && event.target.id === 'cloud-auth-box') {
+      event.preventDefault();
+      cloudAuth('login');
     }
   }
 
@@ -4547,6 +5291,8 @@
     $('#lesson-screen').addEventListener('click', onLessonClick);
     $('#lesson-screen').addEventListener('submit', onLessonSubmit);
     $('#progress-content').addEventListener('click', onProgressClick);
+    $('#progress-content').addEventListener('input', onProgressInput);
+    $('#progress-content').addEventListener('submit', onProgressSubmit);
     document.addEventListener('keydown', onKeydown);
 
     setupSpeech();
@@ -4563,6 +5309,30 @@
     }
     switchView('chart', true);
   }
+
+  window.KanaCloud = {
+    getState: function () {
+      return {
+        serverUrl: cloud.serverUrl,
+        loggedIn: isCloudLoggedIn(),
+        username: cloud.user ? cloud.user.username : '',
+        expiresAt: cloud.expiresAt,
+        lastSyncAt: cloud.lastSyncAt,
+        busy: !!cloud.busy,
+        message: cloud.message ? { tone: cloud.message.tone, text: cloud.message.text } : null,
+        autoMessage: cloud.autoMessage,
+        leaderboardScope: app.leaderboardScope,
+        leaderboardMode: app.leaderboardFilter,
+        globalBoard: {
+          loading: !!app.cloudBoard.loading,
+          error: app.cloudBoard.error,
+          loadedMode: app.cloudBoard.loadedMode,
+          items: app.cloudBoard.items.slice()
+        }
+      };
+    },
+    normalizeServerUrl: normalizeServerUrl
+  };
 
   window.KanaApp = {
     normalizeRomajiAnswer: normalizeRomaji,

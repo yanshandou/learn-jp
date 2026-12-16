@@ -163,7 +163,7 @@
         <div class="page-head">
           <p class="eyebrow">YOUR PROGRESS</p>
           <h1>学习记录</h1>
-          <p>数据只保存在当前浏览器里，不会上传。换设备或清理浏览器数据后，记录会重新开始。</p>
+          <p>默认只保存在当前浏览器里；登录云端账号后可手动同步进度并参与全站排行榜，未登录时保持纯本地模式。</p>
         </div>
         <div id="progress-content"></div>
       </div>
@@ -173,7 +173,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>かな帖 · 五十音入门</span>
-      <span>纯静态 · 零依赖 · 进度保存在本机</span>
+      <span>纯静态 · 零依赖 · 本地优先，可选云端同步</span>
     </div>
   </footer>
 
@@ -276,7 +276,7 @@
           <span>模型名</span>
           <input type="text" id="tutor-model" placeholder="例如 gpt-4o-mini" autocomplete="off" spellcheck="false">
         </label>
-        <p class="tutor-settings-note">设置只保存在本机浏览器（localStorage），不会上传到其他服务器。浏览器直连若遇跨域限制，可运行 <code>python3 server.py</code> 使用本地代理，Base URL 填 <code>/api/chat</code>；未配置时使用内置基础答疑。</p>
+        <p class="tutor-settings-note">设置只保存在本机浏览器（localStorage），不会上传到其他服务器。浏览器直连若遇跨域限制，可使用云端后端的 <code>/api/chat</code> 代理（运行 <code>python3 backend/app.py</code> 并配置 <code>AI_API_KEY</code>），或运行 <code>python3 server.py</code> 本地代理，Base URL 填 <code>/api/chat</code>；未配置时使用内置基础答疑。</p>
         <div class="tutor-settings-divider"></div>
         <div class="tutor-settings-head">
           <strong>Live 实时语音（Gemini）</strong>

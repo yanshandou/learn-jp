@@ -146,6 +146,17 @@ def assert_clean(monitor, label):
     T.eq(monitor["failed"], [], label + "：无失败请求")
 
 
+def assert_cloud_clean(monitor, label):
+    expected_resources = re.compile(
+        r"^Failed to load resource: the server responded with a status of "
+        r"(400|401|403|404|409|413|422|429|500|502|503|504)\b"
+    )
+    unexpected = [msg for msg in monitor["console"] if not expected_resources.match(msg)]
+    T.eq(unexpected, [], label + "：无非预期 console error")
+    T.eq(monitor["page"], [], label + "：无未捕获页面异常")
+    T.eq(monitor["failed"], [], label + "：无失败请求")
+
+
 def get_store(page):
     return page.evaluate(
         """() => {
@@ -6337,6 +6348,788 @@ def test_offline_assets(browser):
 
 
 # ---------------------------------------------------------------------------
+# 13. 云端账号、云同步与全站排行榜（Mock API）
+# ---------------------------------------------------------------------------
+
+def cloud_poll(predicate, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
+def cloud_has_cjk(text):
+    return bool(re.search(r"[\u4e00-\u9fff]", text or ""))
+
+
+def cloud_state(page):
+    return page.evaluate("() => window.KanaCloud.getState()")
+
+
+def wait_cloud_message(page, substring):
+    page.wait_for_function(
+        "(s) => { const el = document.getElementById('cloud-message'); return !!el && el.textContent.indexOf(s) !== -1; }",
+        arg=substring,
+        timeout=5000,
+    )
+
+
+CLOUD_RESET_STORE = {
+    "stats": {"total": 12, "correct": 10, "bestStreak": 5, "sessions": 2, "byMode": {}},
+    "known": {"h:あ": True},
+    "mastery": {"h:あ": "known"},
+    "reviewQueue": [],
+    "wrong": {},
+    "lessons": {},
+    "records": [
+        {
+            "id": "r1",
+            "category": "kana2romaji",
+            "timeMs": 45000,
+            "accuracy": 90,
+            "date": "2026-12-16T08:00:00.000Z",
+            "detail": "平假名 · 清音 · 10 题",
+            "newRecord": True,
+        }
+    ],
+    "recent": {},
+    "prefs": {
+        "chartScript": "hira",
+        "practiceScript": "hira",
+        "scope": "seion",
+        "count": 10,
+        "memoryLevel": "4x3",
+        "chartMask": False,
+        "sound": True,
+    },
+}
+
+
+CLOUD_RESTORE_STORE = {
+    "stats": {
+        "total": 77,
+        "correct": 70,
+        "bestStreak": 9,
+        "sessions": 5,
+        "byMode": {
+            "kana2romaji": {"answered": 20, "correct": 18, "sessions": 2, "bestAccuracy": 90}
+        },
+    },
+    "known": {"h:あ": True, "k:ア": True},
+    "mastery": {"h:あ": "known", "k:ア": "known"},
+    "reviewQueue": [],
+    "wrong": {},
+    "lessons": {},
+    "records": [
+        {
+            "id": "c1",
+            "category": "flash",
+            "timeMs": 30000,
+            "accuracy": 100,
+            "date": "2026-12-15T06:00:00.000Z",
+            "detail": "云端恢复成绩",
+            "newRecord": True,
+        }
+    ],
+    "recent": {},
+    "prefs": {
+        "chartScript": "kata",
+        "practiceScript": "hira",
+        "scope": "seion",
+        "count": 20,
+        "memoryLevel": "4x3",
+        "chartMask": False,
+        "sound": True,
+    },
+}
+
+
+def cloud_leaderboard_mock():
+    evil_name = '<img src=x onerror="window.__xss=1">'
+    return {
+        "all": [
+            {
+                "rank": 1,
+                "username": "小明",
+                "mode": "kana2romaji",
+                "timeMs": 123000,
+                "accuracy": 100,
+                "detail": "平假名 · 清音 · 10 题",
+                "date": "2026-12-16T08:00:00Z",
+            },
+            {
+                "rank": 2,
+                "username": "alice",
+                "mode": "listening",
+                "timeMs": 65000,
+                "accuracy": 90,
+                "detail": "听音",
+                "date": "2026-12-16T07:00:00Z",
+            },
+            {
+                "rank": 3,
+                "username": evil_name,
+                "mode": "flash",
+                "timeMs": 32000,
+                "accuracy": 50,
+                "detail": '"><svg onload="window.__xss=2">',
+                "date": "2026-12-16T06:00:00Z",
+            },
+        ],
+        "kana2romaji": [
+            {
+                "rank": 1,
+                "username": "小明",
+                "mode": "kana2romaji",
+                "timeMs": 123000,
+                "accuracy": 100,
+                "detail": "平假名 · 清音 · 10 题",
+                "date": "2026-12-16T08:00:00Z",
+            }
+        ],
+        "listening": [
+            {
+                "rank": 1,
+                "username": "alice",
+                "mode": "listening",
+                "timeMs": 65000,
+                "accuracy": 90,
+                "detail": "听音",
+                "date": "2026-12-16T07:00:00Z",
+            }
+        ],
+        "flash": [],
+    }
+
+
+def cloud_make_handler(mock):
+    def send(route, status, payload, cors):
+        headers = {
+            **cors,
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+        }
+        route.fulfill(
+            status=status,
+            headers=headers,
+            body=json.dumps(payload, ensure_ascii=False),
+        )
+
+    def handler(route):
+        request = route.request
+        method = request.method
+        parsed = urllib.parse.urlsplit(request.url)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        cors = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept",
+            "Access-Control-Max-Age": "600",
+        }
+        if method == "OPTIONS":
+            mock["options"] += 1
+            route.fulfill(status=204, headers=cors, body="")
+            return
+        try:
+            body = request.post_data_json
+        except Exception:
+            body = None
+        auth_header = request.headers.get("authorization") or ""
+        token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        user = mock["tokens"].get(token)
+        mock["calls"].append(
+            {
+                "method": method,
+                "path": path,
+                "query": query,
+                "body": body,
+                "auth": auth_header,
+                "url": request.url,
+                "user": user,
+            }
+        )
+        fail = mock.get("fail")
+
+        def unauthorized():
+            send(
+                route,
+                401,
+                {"error": {"message": "登录已过期或无效，请重新登录。", "code": "unauthorized"}},
+                cors,
+            )
+
+        if path == "/api/auth/register" and method == "POST":
+            if fail == "register_conflict":
+                send(route, 409, {"error": {"message": "该用户名已被注册，请换一个。", "code": "username_taken"}}, cors)
+                return
+            username = body.get("username", "") if isinstance(body, dict) else ""
+            password = body.get("password", "") if isinstance(body, dict) else ""
+            if username in mock["users"]:
+                send(route, 409, {"error": {"message": "该用户名已被注册，请换一个。", "code": "username_taken"}}, cors)
+                return
+            mock["users"][username] = password
+            mock["seq"] += 1
+            new_token = "tok-%d" % mock["seq"]
+            mock["tokens"][new_token] = username
+            mock["next_id"] += 1
+            send(
+                route,
+                201,
+                {
+                    "token": new_token,
+                    "user": {"id": mock["next_id"], "username": username, "createdAt": "2026-12-16T08:00:00Z"},
+                    "expiresAt": "2027-01-15T08:00:00Z",
+                },
+                cors,
+            )
+            return
+
+        if path == "/api/auth/login" and method == "POST":
+            if fail == "login_401":
+                send(route, 401, {"error": {"message": "用户名或密码错误。", "code": "invalid_credentials"}}, cors)
+                return
+            username = body.get("username", "") if isinstance(body, dict) else ""
+            password = body.get("password", "") if isinstance(body, dict) else ""
+            if username not in mock["users"] or mock["users"][username] != password:
+                send(route, 401, {"error": {"message": "用户名或密码错误。", "code": "invalid_credentials"}}, cors)
+                return
+            mock["seq"] += 1
+            new_token = "tok-%d" % mock["seq"]
+            mock["tokens"][new_token] = username
+            send(
+                route,
+                200,
+                {
+                    "token": new_token,
+                    "user": {"id": 1, "username": username, "createdAt": "2026-12-16T08:00:00Z"},
+                    "expiresAt": "2027-01-15T08:00:00Z",
+                },
+                cors,
+            )
+            return
+
+        if path == "/api/auth/logout" and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            mock["tokens"].pop(token, None)
+            send(route, 200, {"ok": True}, cors)
+            return
+
+        if path == "/api/sync" and method == "PUT":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            if fail == "sync_500":
+                send(route, 500, {"error": {"message": "云端保存失败，请稍后重试。", "code": "internal_error"}}, cors)
+                return
+            data = body.get("data") if isinstance(body, dict) and "data" in body else body
+            mock["sync"][user] = data
+            size = len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            send(
+                route,
+                200,
+                {"ok": True, "updatedAt": "2026-12-16T09:30:00Z", "bytes": size, "maxBytes": 524288},
+                cors,
+            )
+            return
+
+        if path == "/api/sync" and method == "GET":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            if fail == "sync_empty" or user not in mock["sync"]:
+                send(route, 200, {"data": None, "updatedAt": None, "bytes": 0, "maxBytes": 524288}, cors)
+                return
+            data = mock["sync"][user]
+            size = len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            send(
+                route,
+                200,
+                {"data": data, "updatedAt": "2026-12-16T09:30:00Z", "bytes": size, "maxBytes": 524288},
+                cors,
+            )
+            return
+
+        if path == "/api/scores" and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            if fail == "score_500":
+                send(route, 500, {"error": {"message": "云端保存失败，请稍后重试。", "code": "internal_error"}}, cors)
+                return
+            record = dict(body or {})
+            record["username"] = user
+            mock["scores"].append(record)
+            send(
+                route,
+                201,
+                {"ok": True, "record": {**record, "id": len(mock["scores"]), "date": "2026-12-16T10:00:00Z"}},
+                cors,
+            )
+            return
+
+        if path == "/api/leaderboard" and method == "GET":
+            if fail == "leaderboard_503":
+                send(route, 503, {"error": {"message": "排行榜暂时不可用，请稍后重试。", "code": "database_unavailable"}}, cors)
+                return
+            mode = (query.get("mode") or ["all"])[0] or "all"
+            items = mock["leaderboard"].get(mode, [])
+            send(route, 200, {"mode": mode, "limit": 20, "count": len(items), "items": items}, cors)
+            return
+
+        send(route, 404, {"error": {"message": "接口不存在。", "code": "not_found"}}, cors)
+
+    return handler
+
+
+def test_cloud_account(browser):
+    context, page, monitor = new_context(browser)
+    mock = {
+        "users": {},
+        "tokens": {},
+        "sync": {},
+        "scores": [],
+        "calls": [],
+        "fail": None,
+        "next_id": 0,
+        "seq": 0,
+        "options": 0,
+        "leaderboard": cloud_leaderboard_mock(),
+    }
+    context.route("**/api/**", cloud_make_handler(mock))
+    try:
+        initial_api = [url for url in monitor["requests"] if "/api/" in url]
+        T.eq(initial_api, [], "未登录加载页面不发起任何 /api/ 请求")
+        T.eq(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"), None, "未登录不写入云端会话存储")
+
+        go_view(page, "progress")
+        T.eq(page.locator("#cloud-account").count(), 1, "学习记录页显示「云端账号」区")
+        T.eq(page.locator("#cloud-status").inner_text(), "未登录 · 本地模式", "未登录状态文案正确")
+        T.eq(page.locator("#cloud-status").get_attribute("data-state"), "logged-out", "未登录状态 data-state 正确")
+        T.eq(page.locator("#cloud-server-url").input_value(), "", "服务器地址默认留空（同源）")
+        T.check("同源" in page.locator("#cloud-server-current").inner_text(), "默认接口提示为同源")
+        T.eq(page.locator("#cloud-auth-box").is_visible(), True, "未登录显示登录表单")
+        T.eq(page.locator("#cloud-account-box").is_hidden(), True, "未登录隐藏云端账号操作区")
+        T.eq(page.locator("#cloud-upload").is_visible(), False, "未登录隐藏上传按钮")
+        T.eq(page.locator("#cloud-restore").is_visible(), False, "未登录隐藏恢复按钮")
+        T.eq(page.locator("#cloud-logout").is_visible(), False, "未登录隐藏退出按钮")
+        T.eq(page.locator("#leaderboard h2").inner_text(), "个人排行榜", "默认排行榜仍为个人排行榜")
+        T.eq(page.locator("#leaderboard-scope [data-leaderboard-scope]").count(), 2, "排行榜提供个人榜/全站榜切换")
+        T.check("个人榜" in page.locator('#leaderboard-scope [data-leaderboard-scope="personal"]').inner_text(), "个人榜按钮文案正确")
+        T.check("全站榜" in page.locator('#leaderboard-scope [data-leaderboard-scope="global"]').inner_text(), "全站榜按钮文案正确")
+
+        normalized_cases = [
+            ("", ""),
+            ("   ", ""),
+            ("http://127.0.0.1:8000/", "http://127.0.0.1:8000"),
+            ("https://example.com/api///", "https://example.com/api"),
+            ("127.0.0.1:8000/", "http://127.0.0.1:8000"),
+            ("/backend", "/backend"),
+        ]
+        for raw, expected in normalized_cases:
+            actual = page.evaluate("(raw) => window.KanaCloud.normalizeServerUrl(raw)", raw)
+            T.eq(actual, expected, "服务器地址归一化 %r" % raw)
+        for raw in ["//evil.example", "ftp://example.com", "http://", "http://bad host", "javascript:alert(1)"]:
+            result = page.evaluate(
+                """(raw) => {
+                  try { return { ok: true, value: window.KanaCloud.normalizeServerUrl(raw) }; }
+                  catch (err) { return { ok: false, message: err.message }; }
+                }""",
+                raw,
+            )
+            T.eq(result["ok"], False, "非法服务器地址被拒绝：%s" % raw)
+            T.check(cloud_has_cjk(result.get("message", "")), "非法服务器地址给出中文提示：%s" % raw)
+
+        page.fill("#cloud-server-url", "ftp://example.com")
+        page.click("#cloud-save-server")
+        wait_cloud_message(page, "仅支持 http 或 https")
+        T.eq(cloud_state(page)["serverUrl"], "", "非法地址不会保存")
+        page.fill("#cloud-server-url", "http://127.0.0.1:8123/")
+        page.click("#cloud-save-server")
+        wait_cloud_message(page, "服务器地址已保存")
+        T.eq(cloud_state(page)["serverUrl"], "http://127.0.0.1:8123", "保存的服务器地址去掉末尾斜杠")
+        T.check("http://127.0.0.1:8123" in page.locator("#cloud-server-current").inner_text(), "当前接口显示自定义地址")
+        saved_cloud = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.eq(saved_cloud["serverUrl"], "http://127.0.0.1:8123", "服务器地址写入本地存储")
+        T.eq(len(mock["calls"]), 0, "保存服务器地址不发起网络请求")
+
+        # 未登录公开查看全站排行榜
+        page.click('#leaderboard-scope [data-leaderboard-scope="global"]')
+        page.wait_for_selector("#leaderboard .global-rank-row")
+        T.check("全站排行榜" in page.locator("#leaderboard h2").inner_text(), "切换到全站榜标题正确")
+        T.check("Top 20" in page.locator("#leaderboard").inner_text() and "每用户取最好成绩" in page.locator("#leaderboard").inner_text(), "全站榜说明文案正确")
+        T.eq(page.locator("#leaderboard .global-rank-row").count(), 3, "全站榜渲染 3 条成绩")
+        T.eq(page.locator("#leaderboard .global-rank-row .rank-no").all_inner_texts(), ["1", "2", "3"], "全站榜名次正确")
+        T.check("小明" in page.locator("#leaderboard .global-rank-row").first.inner_text(), "全站榜显示用户名")
+        T.check("02:03" in page.locator("#leaderboard .global-rank-row").first.inner_text(), "全站榜显示格式化用时")
+        T.check("100%" in page.locator("#leaderboard .global-rank-row").first.inner_text(), "全站榜显示正确率")
+        T.eq(page.locator("#leaderboard img").count(), 0, "全站榜用户名 HTML 被转义（无注入元素）")
+        T.eq(page.evaluate("window.__xss || null"), None, "全站榜恶意用户名/说明未执行脚本")
+        public_calls = [c for c in mock["calls"] if c["path"] == "/api/leaderboard"]
+        T.eq(len(public_calls), 1, "全站榜发起一次公开请求")
+        T.eq(public_calls[0]["auth"], "", "未登录查看全站榜不携带 Authorization")
+        T.eq(public_calls[0]["query"].get("mode"), ["all"], "全站榜默认请求 mode=all")
+        T.eq(public_calls[0]["url"], "http://127.0.0.1:8123/api/leaderboard?mode=all", "全站榜使用配置的服务器地址")
+        page.click('#leaderboard-scope [data-leaderboard-scope="personal"]')
+        T.eq(page.locator("#leaderboard h2").inner_text(), "个人排行榜", "切回个人排行榜标题正确")
+        T.check("还没有成绩" in page.locator("#leaderboard").inner_text(), "个人榜空状态保持正常")
+
+        # 注册 / 登录校验与错误分支
+        page.click("#cloud-register")
+        wait_cloud_message(page, "请输入用户名和密码")
+        page.fill("#cloud-username", "云端用户")
+        page.fill("#cloud-password", "secret123")
+        mock["fail"] = "register_conflict"
+        page.click("#cloud-register")
+        wait_cloud_message(page, "该用户名已被注册")
+        T.eq(cloud_state(page)["loggedIn"], False, "注册失败保持未登录")
+        T.eq(cloud_state(page)["busy"], False, "注册失败后忙碌状态复位")
+        T.eq(page.locator("#cloud-register").is_disabled(), False, "注册失败后按钮恢复可用")
+        T.check("is-error" in page.locator("#cloud-message").get_attribute("class"), "注册失败提示为错误样式")
+        mock["fail"] = None
+        page.click("#cloud-register")
+        page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "注册成功，已登录")
+        reg_calls = [c for c in mock["calls"] if c["path"] == "/api/auth/register"]
+        T.eq(len(reg_calls), 2, "注册请求发出两次（失败一次 + 成功一次）")
+        T.eq(reg_calls[-1]["url"], "http://127.0.0.1:8123/api/auth/register", "注册请求使用配置的自定义服务器地址")
+        T.eq(reg_calls[-1]["body"], {"username": "云端用户", "password": "secret123"}, "注册请求体为用户名和密码")
+        state = cloud_state(page)
+        T.eq(state["loggedIn"], True, "注册成功后进入登录状态")
+        T.eq(state["username"], "云端用户", "登录状态记录用户名")
+        T.eq(state["serverUrl"], "http://127.0.0.1:8123", "登录状态保留服务器地址")
+        T.eq(page.locator("#cloud-status").inner_text(), "已登录 · 云端用户", "已登录状态文案正确")
+        T.eq(page.locator("#cloud-status").get_attribute("data-state"), "logged-in", "已登录状态 data-state 正确")
+        T.eq(page.locator("#cloud-auth-box").is_hidden(), True, "登录后隐藏登录表单")
+        T.eq(page.locator("#cloud-account-box").is_visible(), True, "登录后显示账号操作区")
+        T.check("已登录 · 云端用户" in page.locator("#cloud-user-name").inner_text(), "账号区显示登录状态与用户名")
+        T.eq(page.locator("#cloud-server-url").is_disabled(), True, "登录后锁定服务器地址输入框")
+        T.eq(page.locator("#cloud-upload").is_disabled(), False, "登录后上传按钮可用")
+        T.eq(page.locator("#cloud-password").input_value(), "", "登录成功后不保留密码")
+        cloud_saved = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.check(cloud_saved["token"].startswith("tok-"), "登录 token 写入本地存储")
+        T.eq(cloud_saved["user"]["username"], "云端用户", "本地存储记录用户名")
+        T.eq(cloud_saved["serverUrl"], "http://127.0.0.1:8123", "本地存储记录服务器地址")
+
+        page.evaluate("(s) => localStorage.setItem('kanacho:v1', JSON.stringify(s))", CLOUD_RESET_STORE)
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        go_view(page, "progress")
+        T.eq(page.locator("#cloud-status").get_attribute("data-state"), "logged-in", "刷新页面后保持云端登录状态")
+        T.check("云端用户" in page.locator("#cloud-status").inner_text(), "刷新后显示已登录用户名")
+        T.eq(page.locator("#cloud-server-url").is_disabled(), True, "刷新后服务器地址仍锁定")
+        T.check("已登录" in page.locator("#cloud-account").inner_text(), "刷新后账号区保持登录展示")
+
+        page.click("#cloud-logout")
+        page.wait_for_function("() => !window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "已退出登录")
+        logout_calls = [c for c in mock["calls"] if c["path"] == "/api/auth/logout"]
+        T.eq(len(logout_calls), 1, "登出请求后端一次")
+        T.check(logout_calls[0]["auth"].startswith("Bearer tok-"), "登出携带 Bearer token")
+        cloud_after_logout = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.eq(cloud_after_logout["token"], "", "登出后清除本地 token")
+        T.eq(cloud_after_logout["user"], None, "登出后清除本地用户信息")
+        T.eq(cloud_after_logout["serverUrl"], "http://127.0.0.1:8123", "登出后保留服务器地址配置")
+        T.eq(page.locator("#cloud-auth-box").is_visible(), True, "登出后重新显示登录表单")
+        T.eq(page.locator("#cloud-account-box").is_hidden(), True, "登出后隐藏账号操作区")
+        T.eq(page.locator("#cloud-server-url").is_disabled(), False, "登出后服务器地址可编辑")
+
+        page.fill("#cloud-server-url", "")
+        page.click("#cloud-save-server")
+        wait_cloud_message(page, "已恢复为同源地址")
+        T.eq(cloud_state(page)["serverUrl"], "", "清空服务器地址恢复同源")
+
+        page.fill("#cloud-username", "云端用户")
+        page.fill("#cloud-password", "wrongpass")
+        mock["fail"] = "login_401"
+        page.click("#cloud-login")
+        wait_cloud_message(page, "用户名或密码错误")
+        T.eq(cloud_state(page)["loggedIn"], False, "密码错误保持未登录")
+        T.eq(cloud_state(page)["busy"], False, "登录失败后状态复位")
+        mock["fail"] = None
+        page.fill("#cloud-password", "secret123")
+        page.locator("#cloud-password").press("Enter")
+        page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "登录成功")
+        login_calls = [c for c in mock["calls"] if c["path"] == "/api/auth/login"]
+        T.eq(len(login_calls), 2, "登录请求发出两次（失败一次 + 成功一次）")
+        T.eq(login_calls[-1]["url"], "http://127.0.0.1:8765/api/auth/login", "默认同源模式请求当前站点 /api/auth/login")
+        T.eq(login_calls[-1]["body"], {"username": "云端用户", "password": "secret123"}, "登录请求体正确")
+        T.eq(page.locator("#cloud-message").inner_text(), "登录成功：云端用户", "登录成功提示正确")
+        T.eq(page.locator("#cloud-password").input_value(), "", "回车登录成功后不保留密码")
+
+        # 上传进度
+        page.click("#cloud-upload")
+        wait_cloud_message(page, "进度已上传到云端")
+        T.check("B" in page.locator("#cloud-message").inner_text() or "KB" in page.locator("#cloud-message").inner_text(), "上传成功提示包含数据大小")
+        put_calls = [c for c in mock["calls"] if c["path"] == "/api/sync" and c["method"] == "PUT"]
+        T.eq(len(put_calls), 1, "上传发起一次 PUT /api/sync")
+        T.check(put_calls[0]["auth"].startswith("Bearer "), "上传携带 Authorization")
+        T.check(isinstance(put_calls[0]["body"], dict) and "data" in put_calls[0]["body"], "上传请求体包含 data 字段")
+        T.check(isinstance(put_calls[0]["body"].get("clientUpdatedAt"), str), "上传请求体包含 clientUpdatedAt")
+        T.eq(put_calls[0]["body"]["data"]["stats"]["total"], 12, "上传内容为当前本地学习进度")
+        T.eq(mock["sync"]["云端用户"]["stats"]["total"], 12, "Mock 云端收到最新进度")
+        T.check(not page.locator("#cloud-last-sync").inner_text() == "尚未同步过进度", "上传后显示最近同步时间")
+        state_after_upload = cloud_state(page)
+        T.check(bool(state_after_upload["lastSyncAt"]), "状态记录最近同步时间")
+        T.eq(json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))["lastSyncAt"], state_after_upload["lastSyncAt"], "最近同步时间写入本地存储")
+
+        mock["fail"] = "sync_500"
+        page.click("#cloud-upload")
+        wait_cloud_message(page, "上传失败")
+        T.check("云端保存失败" in page.locator("#cloud-message").inner_text(), "上传失败显示服务端中文错误")
+        T.eq(cloud_state(page)["busy"], False, "上传失败后状态复位")
+        T.eq(page.locator("#cloud-upload").is_disabled(), False, "上传失败后按钮恢复可用")
+        T.eq(mock["sync"]["云端用户"]["stats"]["total"], 12, "上传失败不改变云端已有数据")
+        mock["fail"] = None
+
+        # 从云端恢复
+        mock["fail"] = "sync_empty"
+        page.click("#cloud-restore")
+        wait_cloud_message(page, "云端还没有保存的进度")
+        T.eq(get_store(page)["stats"]["total"], 12, "云端无数据时本地进度不变")
+        T.check("is-error" in page.locator("#cloud-message").get_attribute("class"), "云端无数据提示为错误样式")
+        mock["fail"] = None
+        mock["sync"]["云端用户"] = CLOUD_RESTORE_STORE
+
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.click("#cloud-restore")
+        wait_cloud_message(page, "已取消恢复")
+        T.eq(get_store(page)["stats"]["total"], 12, "取消恢复不覆盖本地进度")
+        T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "12", "取消恢复后统计不变")
+
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.click("#cloud-restore")
+        wait_cloud_message(page, "已从云端恢复学习进度")
+        restored = get_store(page)
+        T.eq(restored["stats"]["total"], 77, "云端恢复写入本地累计答题")
+        T.eq(restored["prefs"]["count"], 20, "云端恢复写入偏好设置")
+        T.check(any(r["category"] == "flash" and r["timeMs"] == 30000 and r["detail"] == "云端恢复成绩" for r in restored["records"]), "云端恢复写入成绩记录")
+        T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "77", "恢复后统计卡片立即刷新")
+        T.check("2026-12-16" in page.locator("#cloud-last-sync").inner_text(), "恢复后显示云端更新时间")
+        T.check("已从云端恢复学习进度" in page.locator("#cloud-account").inner_text(), "恢复成功提示显示在云端账号区")
+        T.eq(page.locator("#leaderboard h2").inner_text(), "个人排行榜", "恢复后排行榜保持当前范围")
+
+        # 练习完成自动提交成绩（云端恢复的偏好为每组 20 题）
+        go_practice(page)
+        start_mode(page, "kana2romaji")
+        for index in range(1, 21):
+            wait_question(page, index)
+            answer_correct(page, index)
+            page.click("#next-btn")
+            if index < 20:
+                wait_question(page, index + 1)
+        page.wait_for_selector(".result-ring")
+        T.eq(page.locator(".result-ring strong").inner_text(), "100%", "云端测试练习全对")
+        T.check(cloud_poll(lambda: len(mock["scores"]) >= 1), "登录后完成练习自动提交成绩")
+        score = mock["scores"][-1] if mock["scores"] else {}
+        T.eq(score.get("username"), "云端用户", "自动提交成绩归属当前登录用户")
+        T.eq(score.get("mode"), "kana2romaji", "自动提交成绩模式正确")
+        T.eq(score.get("accuracy"), 100, "自动提交成绩正确率正确")
+        T.check(isinstance(score.get("timeMs"), int) and score["timeMs"] > 0, "自动提交成绩用时可核验")
+        T.check("20 题" in score.get("detail", "") and "平假名" in score.get("detail", ""), "自动提交成绩说明正确")
+        score_calls = [c for c in mock["calls"] if c["path"] == "/api/scores"]
+        T.eq(len(score_calls), 1, "自动提交成绩只发一次请求")
+        T.check(score_calls[0]["auth"].startswith("Bearer "), "自动提交成绩携带 token")
+
+        page.click('.result-actions [data-action="back"]')
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        go_view(page, "progress")
+        T.check("已提交到全站排行榜" in page.locator("#cloud-auto-status").inner_text(), "学习记录页显示自动提交成功状态")
+        page.click('#leaderboard-scope [data-leaderboard-scope="global"]')
+        page.wait_for_selector("#leaderboard .global-rank-row")
+        T.check("全站排行榜" in page.locator("#leaderboard h2").inner_text(), "再次切换全站榜正常")
+        page.click('#leaderboard [data-leaderboard="kana2romaji"]')
+        page.wait_for_function("() => document.querySelectorAll('#leaderboard .global-rank-row').length === 1")
+        T.eq(page.locator("#leaderboard .global-rank-row").count(), 1, "全站榜按模式筛选显示 1 条")
+        T.check("小明" in page.locator("#leaderboard .global-rank-row").inner_text(), "全站榜筛选结果内容正确")
+        T.check("看假名选罗马音" in page.locator("#leaderboard").inner_text(), "全站榜筛选结果标题正确")
+        page.click('#leaderboard [data-leaderboard="flash"]')
+        page.wait_for_function(
+            "() => { const lb = document.getElementById('leaderboard'); return !!lb && !lb.querySelector('.cloud-loading') && !!lb.querySelector('.empty-state'); }"
+        )
+        T.check("全站还没有成绩" in page.locator("#leaderboard .empty-state").inner_text(), "全站榜空模式显示空状态")
+        page.click('#leaderboard [data-leaderboard="all"]')
+        page.wait_for_function("() => document.querySelectorAll('#leaderboard .global-rank-row').length === 3")
+        T.eq(page.locator("#leaderboard .global-rank-row").count(), 3, "全站榜切回全部模式显示 3 条")
+
+        mock["fail"] = "leaderboard_503"
+        page.click('#leaderboard [data-leaderboard="listening"]')
+        page.wait_for_selector("#leaderboard .cloud-error")
+        T.check("无法加载全站排行榜" in page.locator("#leaderboard .cloud-error").inner_text(), "全站榜加载失败显示错误标题")
+        T.check("排行榜暂时不可用" in page.locator("#leaderboard .cloud-error").inner_text(), "全站榜加载失败显示中文错误详情")
+        T.eq(page.locator("#cloud-leaderboard-retry").is_visible(), True, "全站榜加载失败显示重试按钮")
+        mock["fail"] = None
+        page.click("#cloud-leaderboard-retry")
+        page.wait_for_function("() => document.querySelectorAll('#leaderboard .global-rank-row').length === 1")
+        T.eq(page.locator("#leaderboard .cloud-error").count(), 0, "重试成功后清除错误状态")
+        T.check("alice" in page.locator("#leaderboard .global-rank-row").inner_text(), "重试后显示 listening 榜单")
+        page.click('#leaderboard-scope [data-leaderboard-scope="personal"]')
+        page.wait_for_function(
+            "() => { const h = document.querySelector('#leaderboard h2'); return !!h && h.textContent === '个人排行榜'; }"
+        )
+        T.eq(page.locator('#leaderboard [data-leaderboard].is-active').get_attribute("data-leaderboard"), "all", "切回个人榜后自动回到全部筛选，避免无效空列表")
+        T.check(page.locator("#leaderboard .rank-group").count() >= 1, "切回个人榜按模式分组显示")
+
+        # 自动提交失败分支（错题重练 1 题）
+        go_practice(page)
+        start_mode(page, "kana2romaji")
+        wrong_data = qdata(page)
+        wrong_value = next(o["value"] for o in wrong_data["options"] if o["value"] != wrong_data["answer"])
+        click_option(page, wrong_value)
+        page.click("#quiz-exit")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        mock["fail"] = "score_500"
+        page.click("#start-wrong")
+        wait_question(page, 1)
+        answer_correct(page, 1)
+        page.click("#next-btn")
+        page.wait_for_selector(".result-ring")
+        page.wait_for_function("() => { const el = document.getElementById('toast'); return !!el && el.textContent.indexOf('最近成绩提交失败') !== -1; }")
+        T.check("云端保存失败" in page.locator("#toast").inner_text(), "自动提交失败时 toast 显示中文错误")
+        mock["fail"] = None
+        page.click('.result-actions [data-action="back"]')
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        go_view(page, "progress")
+        T.check("最近成绩提交失败" in page.locator("#cloud-auto-status").inner_text(), "自动提交失败信息记录在学习记录页")
+        T.check("云端保存失败" in page.locator("#cloud-auto-status").inner_text(), "自动提交失败原因显示服务端中文提示")
+
+        # 会话过期 401 自动清理登录状态
+        mock["fail"] = "unauthorized"
+        page.click("#cloud-upload")
+        wait_cloud_message(page, "上传失败")
+        T.check("登录已过期" in page.locator("#cloud-message").inner_text(), "401 提示登录过期中文信息")
+        T.eq(cloud_state(page)["loggedIn"], False, "401 后自动清除本地登录状态")
+        T.eq(page.locator("#cloud-status").get_attribute("data-state"), "logged-out", "401 后状态回到未登录")
+        T.eq(page.locator("#cloud-auth-box").is_visible(), True, "401 后重新显示登录表单")
+        T.eq(page.locator("#cloud-account-box").is_hidden(), True, "401 后隐藏账号操作区")
+        T.eq(json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))["token"], "", "401 后清除本地 token")
+        mock["fail"] = None
+        T.eq(page.evaluate("window.__xss || null"), None, "全程未执行注入脚本")
+        assert_cloud_clean(monitor, "云端账号与全站排行榜")
+    finally:
+        context.close()
+
+
+def test_cloud_mobile(browser):
+    long_name = "abcdefghijklmnopqrst"
+    items = [
+        {
+            "rank": 1,
+            "username": long_name,
+            "mode": "kana2romaji",
+            "timeMs": 3599000,
+            "accuracy": 100,
+            "detail": "平假名 · 清音 · 20 题 · 很长很长的说明文字测试换行",
+            "date": "2026-12-16T08:00:00Z",
+        },
+        {
+            "rank": 2,
+            "username": "超长中文用户名测试一二三四",
+            "mode": "listening",
+            "timeMs": 65000,
+            "accuracy": 88,
+            "detail": "听音",
+            "date": "2026-12-16T07:00:00Z",
+        },
+    ]
+
+    def handler(route):
+        request = route.request
+        parsed = urllib.parse.urlsplit(request.url)
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+        }
+        if request.method == "OPTIONS":
+            route.fulfill(
+                status=204,
+                headers={
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+                    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept",
+                },
+                body="",
+            )
+            return
+        if parsed.path == "/api/leaderboard":
+            mode = urllib.parse.parse_qs(parsed.query).get("mode", ["all"])[0]
+            route.fulfill(
+                status=200,
+                headers=headers,
+                body=json.dumps(
+                    {"mode": mode, "limit": 20, "count": len(items), "items": items},
+                    ensure_ascii=False,
+                ),
+            )
+            return
+        route.fulfill(status=404, headers=headers, body=json.dumps({"error": {"message": "接口不存在。"}}, ensure_ascii=False))
+
+    init_script = """
+    (() => {
+      localStorage.setItem('kanacho:cloud:v1', JSON.stringify({
+        serverUrl: '',
+        token: 'tok-mobile',
+        user: { id: 1, username: '移动端用户' },
+        expiresAt: '2027-01-15T08:00:00Z',
+        lastSyncAt: '2026-12-16T09:30:00Z'
+      }));
+      localStorage.setItem('kanacho:v1', JSON.stringify(%s));
+    })();
+    """ % json.dumps(CLOUD_RESET_STORE, ensure_ascii=False)
+
+    context, page, monitor = new_context(
+        browser,
+        viewport={"width": 390, "height": 844},
+        mobile=True,
+        init_script=init_script,
+    )
+    context.route("**/api/**", handler)
+    try:
+        go_view(page, "progress")
+        T.eq(page.locator("#cloud-status").get_attribute("data-state"), "logged-in", "移动端恢复云端登录状态")
+        T.check("移动端用户" in page.locator("#cloud-status").inner_text(), "移动端显示已登录用户名")
+        assert_no_overflow(page, "390px 云端账号（已登录）")
+        page.screenshot(path=str(ARTIFACTS / "mobile-390-cloud.png"))
+
+        page.click('#leaderboard-scope [data-leaderboard-scope="global"]')
+        page.wait_for_selector("#leaderboard .global-rank-row")
+        T.eq(page.locator("#leaderboard .global-rank-row").count(), 2, "移动端全站榜显示成绩")
+        assert_no_overflow(page, "390px 全站排行榜")
+        page.screenshot(path=str(ARTIFACTS / "mobile-390-cloud-leaderboard.png"))
+
+        page.set_viewport_size({"width": 360, "height": 780})
+        page.wait_for_timeout(150)
+        assert_no_overflow(page, "360px 全站排行榜")
+        page.screenshot(path=str(ARTIFACTS / "mobile-360-cloud-leaderboard.png"))
+        page.click('#leaderboard-scope [data-leaderboard-scope="personal"]')
+        T.eq(page.locator("#leaderboard h2").inner_text(), "个人排行榜", "移动端可切回个人榜")
+        assert_no_overflow(page, "360px 个人排行榜")
+        assert_clean(monitor, "移动端云端界面")
+    finally:
+        context.close()
+
+    context2, page2, monitor2 = new_context(
+        browser,
+        viewport={"width": 360, "height": 780},
+        mobile=True,
+    )
+    try:
+        go_view(page2, "progress")
+        T.eq(page2.locator("#cloud-status").get_attribute("data-state"), "logged-out", "360px 未登录状态正确")
+        assert_no_overflow(page2, "360px 云端账号（未登录）")
+        page2.screenshot(path=str(ARTIFACTS / "mobile-360-cloud-logged-out.png"))
+        assert_clean(monitor2, "360px 云端未登录界面")
+    finally:
+        context2.close()
+
+
+# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 
@@ -6394,6 +7187,8 @@ def main():
                 ("AI 助教 · Gemini Live 模块与音频通路", test_live_module),
                 ("AI 助教 · Gemini Live 面板与字幕", test_live_ui),
                 ("AI 助教 · 移动端框选上下文", test_tutor_page_context_mobile),
+                ("云端账号与全站排行榜（模拟 API）", test_cloud_account),
+                ("移动端云端界面", test_cloud_mobile),
                 ("移动端响应式", test_mobile),
                 ("file:// 打开", test_file_protocol),
                 ("零外部依赖", test_offline_assets),
