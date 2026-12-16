@@ -61,6 +61,8 @@ class Settings:
     cors_origins: Tuple[str, ...] = ("*",)
     session_ttl_days: int = 30
     sync_max_bytes: int = 512 * 1024
+    score_rate_limit: int = 20
+    score_rate_window: int = 60
     ai_base_url: str = "https://api.openai.com/v1"
     ai_api_key: str = ""
     ai_timeout: float = 45.0
@@ -82,6 +84,8 @@ class Settings:
             cors_origins=_env_origins("CORS_ORIGINS", "*"),
             session_ttl_days=_env_int("SESSION_TTL_DAYS", 30, 1),
             sync_max_bytes=_env_int("SYNC_MAX_BYTES", 512 * 1024, 1024),
+            score_rate_limit=_env_int("SCORE_RATE_LIMIT", 20, 1),
+            score_rate_window=_env_int("SCORE_RATE_WINDOW", 60, 1),
             ai_base_url=_env_str("AI_BASE_URL", "https://api.openai.com/v1")
             or "https://api.openai.com/v1",
             ai_api_key=_env_str("AI_API_KEY", ""),

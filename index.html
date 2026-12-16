@@ -6,6 +6,24 @@
   <meta name="theme-color" content="#f7f3ea">
   <meta name="description" content="面向中文学习者的五十音入门练习：完整平假名、片假名、浊音、半浊音与拗音，点击即可听音，含听音辨假名、罗马音配对与闪卡练习，进度保存在本机。">
   <title>かな帖 · 五十音入门</title>
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('kanacho:v1');
+        var mode = 'system';
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          var pref = parsed && parsed.prefs && parsed.prefs.theme;
+          if (pref === 'light' || pref === 'dark' || pref === 'system') mode = pref;
+        }
+        var resolved = mode === 'system'
+          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          : mode;
+        document.documentElement.setAttribute('data-theme', resolved);
+        document.documentElement.setAttribute('data-theme-mode', mode);
+      } catch (err) {}
+    })();
+  </script>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -26,6 +44,10 @@
         <button type="button" class="nav-sound" id="sound-toggle" aria-pressed="true" aria-label="提示音开关" title="提示音：开">
           <span class="nav-sound-icon" aria-hidden="true">♪</span>
           <span class="nav-sound-label">提示音</span>
+        </button>
+        <button type="button" class="nav-sound nav-theme" id="theme-toggle" aria-label="切换主题，当前跟随系统" title="主题：跟随系统">
+          <span class="nav-sound-icon" id="theme-toggle-icon" aria-hidden="true">◐</span>
+          <span class="nav-sound-label" id="theme-toggle-label">跟随系统</span>
         </button>
       </nav>
     </div>
@@ -53,6 +75,7 @@
       </div>
 
       <div class="container">
+        <div id="home-goal"></div>
         <div class="panel chart-panel">
           <div class="panel-head chart-head">
             <div>
@@ -82,6 +105,37 @@
             <span class="note-dot" aria-hidden="true"></span>
             发音使用浏览器内置的日语语音合成（ja-JP），无需联网；音色与可用性取决于设备语音包。
           </p>
+        </div>
+        <div class="panel trace-panel" id="trace-panel">
+          <div class="panel-head trace-head">
+            <div>
+              <h2>假名手写描红</h2>
+              <p class="panel-sub">在淡色假名上描写，支持鼠标与触屏</p>
+            </div>
+            <div class="chart-controls">
+              <div class="segmented" id="trace-script" role="group" aria-label="切换描红假名类型">
+                <button type="button" data-trace-script="hira" class="is-active">平假名</button>
+                <button type="button" data-trace-script="kata">片假名</button>
+              </div>
+            </div>
+          </div>
+          <div class="trace-body">
+            <div class="trace-stage">
+              <canvas id="trace-canvas" class="trace-canvas" width="420" height="420" role="img" aria-label="假名描红画布"></canvas>
+            </div>
+            <div class="trace-side">
+              <div class="trace-current">
+                <span class="trace-label">当前假名</span>
+                <strong id="trace-char">あ</strong>
+                <span id="trace-meta">平假名 · a · 1 / 104</span>
+              </div>
+              <p class="trace-tip">用鼠标或手指沿着淡色字迹描写；描完可以清空重写，或切换到下一个假名继续练习。</p>
+              <div class="trace-actions">
+                <button type="button" class="btn btn-ghost" id="trace-clear">清空</button>
+                <button type="button" class="btn btn-primary" id="trace-next">下一个</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -147,6 +201,14 @@
               <span id="review-banner-text"></span>
             </div>
             <button type="button" class="btn btn-soft" id="start-review">复习待复习</button>
+          </div>
+
+          <div class="panel wrong-banner srs-banner" id="srs-banner" hidden>
+            <div>
+              <strong>今日复习</strong>
+              <span id="srs-banner-text"></span>
+            </div>
+            <button type="button" class="btn btn-soft" id="start-srs">今日复习</button>
           </div>
         </div>
 

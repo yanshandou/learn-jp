@@ -7,6 +7,11 @@
   var STORE_KEY = 'kanacho:v1';
   var CLOUD_KEY = 'kanacho:cloud:v1';
   var CLOUD_TIMEOUT_MS = 15000;
+  var SRS_INTERVALS = [1, 3, 7, 14];
+  var SRS_DAY_MS = 86400000;
+  var GOAL_TARGETS = [10, 20, 30, 50];
+  var THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
+  var THEME_ICONS = { system: '◐', light: '☀', dark: '☾' };
 
   var SCRIPT_LABEL = { hira: '平假名', kata: '片假名', mixed: '混合' };
   var TYPE_LABEL = { seion: '清音', dakuon: '浊音 · 半浊音', yoon: '拗音' };
@@ -417,7 +422,9 @@
     leaderboardScope: 'personal',
     cloudForm: { serverUrl: null, username: '' },
     cloudBoard: { mode: 'all', loading: false, error: '', items: [], loadedMode: null, seq: 0 },
-    audioCtx: null
+    audioCtx: null,
+    trace: null,
+    traceReady: false
   };
 
   var speechSupported =
@@ -480,6 +487,12 @@
       lessons: {},
       records: [],
       recent: {},
+      goal: {
+        dailyTarget: 20,
+        days: {},
+        stamps: 0
+      },
+      srs: {},
       prefs: {
         chartScript: 'hira',
         practiceScript: 'hira',
@@ -487,7 +500,9 @@
         count: 10,
         memoryLevel: '4x3',
         chartMask: false,
-        sound: true
+        sound: true,
+        theme: 'system',
+        traceScript: 'hira'
       }
     };
   }
@@ -609,6 +624,57 @@
         });
       }
 
+      var goal = parsed.goal && typeof parsed.goal === 'object' ? parsed.goal : {};
+      var dailyTarget = Math.floor(Number(goal.dailyTarget));
+      if (isFinite(dailyTarget) && dailyTarget >= 5 && dailyTarget <= 200) {
+        fresh.goal.dailyTarget = dailyTarget;
+      }
+      var days = goal.days && typeof goal.days === 'object' ? goal.days : {};
+      var dayKeys = Object.keys(days)
+        .filter(function (key) {
+          return /^\d{4}-\d{2}-\d{2}$/.test(key);
+        })
+        .sort()
+        .slice(-400);
+      dayKeys.forEach(function (key) {
+        var info = days[key];
+        if (!info || typeof info !== 'object') return;
+        var answered = num(info.answered);
+        var correct = Math.min(num(info.correct), answered);
+        var dayTarget = Math.floor(Number(info.target));
+        if (!isFinite(dayTarget) || dayTarget < 5 || dayTarget > 200) dayTarget = fresh.goal.dailyTarget;
+        var stamped = info.stamped === true || (answered > 0 && answered >= dayTarget);
+        fresh.goal.days[key] = {
+          answered: answered,
+          correct: correct,
+          target: dayTarget,
+          stamped: stamped
+        };
+      });
+      fresh.goal.stamps = Object.keys(fresh.goal.days).reduce(function (total, key) {
+        return total + (fresh.goal.days[key].stamped ? 1 : 0);
+      }, 0);
+
+      if (parsed.srs && typeof parsed.srs === 'object') {
+        Object.keys(parsed.srs).forEach(function (id) {
+          var info = parsed.srs[id];
+          if (!BY_ID[id] || !info || typeof info !== 'object') return;
+          var due = Number(info.due);
+          if (!isFinite(due) || due <= 0) return;
+          var stage = Math.floor(Number(info.stage));
+          if (!isFinite(stage) || stage < 0) stage = 0;
+          if (stage > SRS_INTERVALS.length - 1) stage = SRS_INTERVALS.length - 1;
+          var last = Number(info.last);
+          fresh.srs[id] = {
+            stage: stage,
+            interval: SRS_INTERVALS[stage],
+            due: Math.floor(due),
+            last: isFinite(last) && last > 0 ? Math.floor(last) : 0,
+            lapses: num(info.lapses)
+          };
+        });
+      }
+
       var prefs = parsed.prefs || {};
       if (prefs.chartScript === 'kata') fresh.prefs.chartScript = 'kata';
       if (['hira', 'kata', 'mixed'].indexOf(prefs.practiceScript) !== -1) {
@@ -621,6 +687,8 @@
       if (MEMORY_LEVELS[prefs.memoryLevel]) fresh.prefs.memoryLevel = prefs.memoryLevel;
       if (prefs.chartMask === true) fresh.prefs.chartMask = true;
       if (prefs.sound === false) fresh.prefs.sound = false;
+      if (['light', 'dark', 'system'].indexOf(prefs.theme) !== -1) fresh.prefs.theme = prefs.theme;
+      if (prefs.traceScript === 'kata') fresh.prefs.traceScript = 'kata';
       return fresh;
     } catch (err) {
       return fresh;
@@ -636,6 +704,538 @@
         toast('浏览器存储不可用，本次进度不会保存');
       }
     }
+  }
+
+  function localDateKey(date) {
+    var d = date || new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  function dateKeyDaysAgo(daysAgo) {
+    var d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() - daysAgo);
+    return localDateKey(d);
+  }
+
+  function todayGoalDay() {
+    var key = localDateKey();
+    var stored = store.goal && store.goal.days ? store.goal.days[key] : null;
+    var today = stored || { answered: 0, correct: 0, target: store.goal.dailyTarget, stamped: false };
+    today.target = store.goal.dailyTarget;
+    today.stamped = !!today.stamped;
+    return today;
+  }
+
+  function countGoalStamps() {
+    if (!store.goal || !store.goal.days) return 0;
+    return Object.keys(store.goal.days).reduce(function (total, key) {
+      return total + (store.goal.days[key] && store.goal.days[key].stamped ? 1 : 0);
+    }, 0);
+  }
+
+  function recordDailyAnswer(correct) {
+    if (!store.goal || typeof store.goal !== 'object') {
+      store.goal = { dailyTarget: 20, days: {}, stamps: 0 };
+    }
+    if (!store.goal.days || typeof store.goal.days !== 'object') store.goal.days = {};
+    var key = localDateKey();
+    var target = Math.max(5, Math.floor(Number(store.goal.dailyTarget) || 20));
+    var day = store.goal.days[key];
+    if (!day || typeof day !== 'object') {
+      day = { answered: 0, correct: 0, target: target, stamped: false };
+    }
+    day.target = target;
+    day.answered = num(day.answered) + 1;
+    if (correct) day.correct = Math.min(num(day.correct) + 1, day.answered);
+    if (!day.stamped && day.answered >= target) day.stamped = true;
+    store.goal.days[key] = day;
+    var keys = Object.keys(store.goal.days).sort();
+    if (keys.length > 400) {
+      keys.slice(0, keys.length - 400).forEach(function (oldKey) {
+        delete store.goal.days[oldKey];
+      });
+    }
+    store.goal.stamps = countGoalStamps();
+  }
+
+  function goalStreak() {
+    if (!store.goal || !store.goal.days) return 0;
+    var hasToday = !!(store.goal.days[dateKeyDaysAgo(0)] && store.goal.days[dateKeyDaysAgo(0)].answered > 0);
+    var hasYesterday = !!(store.goal.days[dateKeyDaysAgo(1)] && store.goal.days[dateKeyDaysAgo(1)].answered > 0);
+    var cursor = hasToday ? 0 : hasYesterday ? 1 : -1;
+    if (cursor === -1) return 0;
+    var streak = 0;
+    while (streak < 4000) {
+      var item = store.goal.days[dateKeyDaysAgo(cursor)];
+      if (!item || !(item.answered > 0)) break;
+      streak += 1;
+      cursor += 1;
+    }
+    return streak;
+  }
+
+  function setGoalTarget(rawTarget) {
+    var target = parseInt(rawTarget, 10);
+    if (GOAL_TARGETS.indexOf(target) === -1) return;
+    store.goal.dailyTarget = target;
+    var key = localDateKey();
+    if (store.goal.days[key]) {
+      var day = store.goal.days[key];
+      day.target = target;
+      if (!day.stamped && day.answered >= target) day.stamped = true;
+    }
+    store.goal.stamps = countGoalStamps();
+    saveStore();
+    refreshGoalUI();
+    renderPracticeSettings();
+    toast('每日目标已设为 ' + target + ' 题');
+  }
+
+  function srsRecord(id, correct) {
+    if (!BY_ID[id]) return;
+    if (!store.srs || typeof store.srs !== 'object') store.srs = {};
+    var previous = store.srs[id];
+    var now = Date.now();
+    if (correct) {
+      var stage = previous ? Math.min(previous.stage + 1, SRS_INTERVALS.length - 1) : 0;
+      store.srs[id] = {
+        stage: stage,
+        interval: SRS_INTERVALS[stage],
+        due: now + SRS_INTERVALS[stage] * SRS_DAY_MS,
+        last: now,
+        lapses: previous ? num(previous.lapses) : 0
+      };
+    } else {
+      store.srs[id] = {
+        stage: 0,
+        interval: SRS_INTERVALS[0],
+        due: now + SRS_INTERVALS[0] * SRS_DAY_MS,
+        last: now,
+        lapses: (previous ? num(previous.lapses) : 0) + 1
+      };
+    }
+  }
+
+  function srsDueItems(nowMs) {
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    if (!store.srs || typeof store.srs !== 'object') return [];
+    return Object.keys(store.srs)
+      .map(function (id) {
+        var info = store.srs[id];
+        if (!BY_ID[id] || !info || typeof info.due !== 'number' || info.due > now) return null;
+        return { id: id, entry: BY_ID[id], info: info };
+      })
+      .filter(Boolean)
+      .sort(function (a, b) {
+        return a.info.due - b.info.due || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      })
+      .map(function (item) {
+        return item.entry;
+      });
+  }
+
+  function countSrsDue() {
+    return srsDueItems().length;
+  }
+
+  function startSrsReview() {
+    var due = srsDueItems();
+    if (!due.length) {
+      toast('今天没有到期的复习内容，先去练习新假名吧');
+      return;
+    }
+    startQuiz('kana2romaji', { srs: true });
+  }
+
+  function goalCardHTML() {
+    var today = todayGoalDay();
+    var target = store.goal.dailyTarget;
+    var answered = today.answered;
+    var pct = target ? Math.min(100, Math.round((answered / target) * 100)) : 0;
+    var streak = goalStreak();
+    var stamps = countGoalStamps();
+    store.goal.stamps = stamps;
+    var due = countSrsDue();
+    var targetButtons = GOAL_TARGETS.map(function (value) {
+      return (
+        '<button type="button" data-goal-target="' + value + '" class="' + (value === target ? 'is-active' : '') +
+        '" aria-pressed="' + (value === target) + '">' + value + '</button>'
+      );
+    }).join('');
+    var hint = today.stamped
+      ? '今日目标已达成，已获得今日印章。'
+      : '还差 ' + Math.max(0, target - answered) + ' 题达成今日目标。';
+    return (
+      '<section class="panel goal-card" aria-label="每日学习目标">' +
+      '<div class="goal-head">' +
+      '<div><h2>今日目标</h2><p class="panel-sub">每天完成目标题数，积累连续学习与印章</p></div>' +
+      '<div class="goal-targets" role="group" aria-label="每日目标题数">' + targetButtons + '</div>' +
+      '</div>' +
+      '<div class="goal-progress">' +
+      '<div class="goal-progress-top"><strong>今日已答 <b data-goal-answered>' + answered + '</b> / <span data-goal-target-label>' + target + '</span> 题</strong>' +
+      '<span class="goal-percent" data-goal-percent>' + pct + '%</span></div>' +
+      '<div class="goal-track" role="progressbar" aria-label="今日目标进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
+      '<i data-goal-fill style="width:' + pct + '%"></i></div>' +
+      '<p class="goal-hint">' + esc(hint) + '</p>' +
+      '</div>' +
+      '<div class="goal-metrics">' +
+      '<div class="goal-metric"><span>连续学习</span><strong data-goal-streak>' + streak + '</strong><small>天</small></div>' +
+      '<div class="goal-metric"><span>累计印章</span><strong data-goal-stamps>' + stamps + '</strong><small>枚</small></div>' +
+      '<div class="goal-metric"><span>今日复习</span><strong data-srs-count>' + due + '</strong><small>个到期</small></div>' +
+      '</div>' +
+      '<div class="goal-actions">' +
+      '<button type="button" class="btn btn-soft btn-xs" data-start-srs' + (due ? '' : ' disabled') + '>今日复习' +
+      (due ? '（' + due + '）' : '') + '</button>' +
+      '<span class="goal-stamp' + (today.stamped ? ' is-earned' : '') + '" data-goal-stamp>' +
+      (today.stamped ? '今日已盖章' : '待盖章') + '</span>' +
+      '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderGoalCards() {
+    var home = $('#home-goal');
+    if (home) home.innerHTML = goalCardHTML();
+    var progress = $('#progress-goal');
+    if (progress) progress.innerHTML = goalCardHTML();
+  }
+
+  function refreshGoalUI() {
+    renderGoalCards();
+    updateSrsBanner();
+    if (app.view === 'chart') renderTraceBoard();
+  }
+
+  function updateSrsBanner() {
+    var banner = $('#srs-banner');
+    if (!banner) return;
+    var due = countSrsDue();
+    banner.hidden = due === 0;
+    if (due) {
+      var text = $('#srs-banner-text');
+      if (text) {
+        text.textContent = '今天有 ' + due + ' 个假名到期，答对后间隔按 1→3→7→14 天递增，答错重置。';
+      }
+      var button = $('#start-srs');
+      if (button) button.textContent = '今日复习（' + due + '）';
+    }
+  }
+
+  function resolveThemeMode(mode) {
+    if (mode === 'light' || mode === 'dark') return mode;
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
+    return 'light';
+  }
+
+  function updateThemeUI() {
+    var mode = store.prefs.theme || 'system';
+    var resolved = resolveThemeMode(mode);
+    var btn = $('#theme-toggle');
+    var label = THEME_LABELS[mode] || THEME_LABELS.system;
+    var icon = $('#theme-toggle-icon');
+    var text = $('#theme-toggle-label');
+    if (icon) icon.textContent = THEME_ICONS[mode] || THEME_ICONS.system;
+    if (text) text.textContent = label;
+    if (btn) {
+      btn.setAttribute('title', '主题：' + label + '（点击切换）');
+      btn.setAttribute('aria-label', '切换主题，当前' + label + '，显示为' + (resolved === 'dark' ? '深色' : '浅色'));
+      btn.setAttribute('data-theme-mode', mode);
+      btn.setAttribute('data-theme-resolved', resolved);
+    }
+  }
+
+  function applyTheme() {
+    var mode = store.prefs.theme || 'system';
+    var resolved = resolveThemeMode(mode);
+    document.documentElement.setAttribute('data-theme', resolved);
+    document.documentElement.setAttribute('data-theme-mode', mode);
+    if (document.documentElement.style) document.documentElement.style.colorScheme = resolved;
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', resolved === 'dark' ? '#11161b' : '#f7f3ea');
+    updateThemeUI();
+    if (app && app.traceReady) drawTraceBoard();
+  }
+
+  function cycleTheme() {
+    var order = ['system', 'light', 'dark'];
+    var index = order.indexOf(store.prefs.theme);
+    if (index === -1) index = 0;
+    store.prefs.theme = order[(index + 1) % order.length];
+    saveStore();
+    applyTheme();
+    toast('主题已切换为' + THEME_LABELS[store.prefs.theme]);
+  }
+
+  function initThemeWatcher() {
+    if (typeof window.matchMedia !== 'function') return;
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    var onChange = function () {
+      if ((store.prefs.theme || 'system') === 'system') applyTheme();
+    };
+    if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
+    else if (typeof mq.addListener === 'function') mq.addListener(onChange);
+  }
+
+  /* ---------------- Handwriting trace ---------------- */
+
+  function traceEntries() {
+    return KANA.getEntries(store.prefs.traceScript === 'kata' ? 'kata' : 'hira', 'all');
+  }
+
+  function ensureTraceState() {
+    if (!app.trace) {
+      app.trace = { index: 0, strokes: [], activeStroke: null, pointerId: null, drawing: false };
+    }
+    var entries = traceEntries();
+    if (!entries.length) return app.trace;
+    if (app.trace.index >= entries.length || app.trace.index < 0) app.trace.index = 0;
+    return app.trace;
+  }
+
+  function traceCurrentEntry() {
+    var entries = traceEntries();
+    var trace = ensureTraceState();
+    return entries[trace.index] || entries[0];
+  }
+
+  function traceCssVar(name, fallback) {
+    try {
+      var value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      return value || fallback;
+    } catch (err) {
+      return fallback;
+    }
+  }
+
+  function traceCanvasInfo() {
+    var canvas = $('#trace-canvas');
+    if (!canvas) return null;
+    var rect = canvas.getBoundingClientRect();
+    var size = Math.max(120, Math.round(rect.width || 360));
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var pixelSize = Math.max(160, Math.round(size * dpr));
+    if (canvas.width !== pixelSize || canvas.height !== pixelSize) {
+      canvas.width = pixelSize;
+      canvas.height = pixelSize;
+    }
+    var ctx = null;
+    try {
+      ctx = canvas.getContext ? canvas.getContext('2d') : null;
+    } catch (err) {
+      ctx = null;
+    }
+    return { canvas: canvas, ctx: ctx, size: size, dpr: dpr };
+  }
+
+  function drawTraceBoard() {
+    var info = traceCanvasInfo();
+    if (!info || !info.ctx) return;
+    var ctx = info.ctx;
+    var size = info.size;
+    var dpr = info.dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = traceCssVar('--card', '#fffdf9');
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.save();
+    ctx.strokeStyle = traceCssVar('--line-strong', '#d8cdbb');
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 6]);
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 10);
+    ctx.lineTo(size / 2, size - 10);
+    ctx.moveTo(10, size / 2);
+    ctx.lineTo(size - 10, size / 2);
+    ctx.stroke();
+    ctx.restore();
+
+    var entry = traceCurrentEntry();
+    if (entry) {
+      ctx.save();
+      ctx.globalAlpha = document.documentElement.getAttribute('data-theme') === 'dark' ? 0.32 : 0.2;
+      ctx.fillStyle = traceCssVar('--accent', '#c94f3d');
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      var fontSize = entry.char.length > 1 ? size * 0.44 : size * 0.68;
+      ctx.font = '600 ' + fontSize + 'px ' + traceCssVar('--font-kana', 'serif');
+      ctx.fillText(entry.char, size / 2, size / 2 + size * 0.02);
+      ctx.restore();
+    }
+
+    var trace = ensureTraceState();
+    ctx.save();
+    ctx.strokeStyle = traceCssVar('--ink', '#232a2f');
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.lineWidth = Math.max(5, size * 0.022);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    trace.strokes.forEach(function (stroke) {
+      if (!stroke || !stroke.length) return;
+      if (stroke.length === 1) {
+        ctx.beginPath();
+        ctx.arc(stroke[0].x * size, stroke[0].y * size, ctx.lineWidth / 2, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      ctx.beginPath();
+      ctx.moveTo(stroke[0].x * size, stroke[0].y * size);
+      for (var i = 1; i < stroke.length; i += 1) {
+        ctx.lineTo(stroke[i].x * size, stroke[i].y * size);
+      }
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  function tracePointFromClient(canvas, clientX, clientY) {
+    var rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    var x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    var y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+    return { x: Math.round(x * 10000) / 10000, y: Math.round(y * 10000) / 10000 };
+  }
+
+  function tracePointerDown(event) {
+    var canvas = event.currentTarget;
+    if (event.pointerType === 'mouse' && typeof event.button === 'number' && event.button !== 0) return;
+    var point = tracePointFromClient(canvas, event.clientX, event.clientY);
+    if (!point) return;
+    var trace = ensureTraceState();
+    trace.drawing = true;
+    trace.pointerId = event.pointerId;
+    trace.activeStroke = [point];
+    trace.strokes.push(trace.activeStroke);
+    if (trace.strokes.length > 200) trace.strokes.shift();
+    if (event.pointerId !== undefined && typeof canvas.setPointerCapture === 'function') {
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch (err) {
+        /* 指针捕获失败时仍可继续绘制 */
+      }
+    }
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    drawTraceBoard();
+  }
+
+  function tracePointerMove(event) {
+    var trace = app.trace;
+    if (!trace || !trace.drawing || !trace.activeStroke) return;
+    if (trace.pointerId !== null && trace.pointerId !== undefined && event.pointerId !== trace.pointerId) return;
+    var point = tracePointFromClient(event.currentTarget, event.clientX, event.clientY);
+    if (!point) return;
+    var last = trace.activeStroke[trace.activeStroke.length - 1];
+    if (last && Math.abs(last.x - point.x) + Math.abs(last.y - point.y) < 0.003) return;
+    if (trace.activeStroke.length < 1600) trace.activeStroke.push(point);
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    drawTraceBoard();
+  }
+
+  function tracePointerUp(event) {
+    var trace = app.trace;
+    if (!trace) return;
+    if (trace.pointerId !== null && trace.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== trace.pointerId) return;
+    trace.drawing = false;
+    trace.activeStroke = null;
+    trace.pointerId = null;
+    drawTraceBoard();
+  }
+
+  function traceClear() {
+    var trace = ensureTraceState();
+    trace.strokes = [];
+    trace.activeStroke = null;
+    trace.pointerId = null;
+    trace.drawing = false;
+    drawTraceBoard();
+  }
+
+  function traceNext() {
+    var entries = traceEntries();
+    var trace = ensureTraceState();
+    trace.index = (trace.index + 1) % Math.max(1, entries.length);
+    trace.strokes = [];
+    trace.activeStroke = null;
+    trace.pointerId = null;
+    trace.drawing = false;
+    renderTraceBoard();
+  }
+
+  function traceSetScript(script) {
+    if (script !== 'hira' && script !== 'kata') return;
+    if (store.prefs.traceScript === script) return;
+    store.prefs.traceScript = script;
+    saveStore();
+    app.trace = { index: 0, strokes: [], activeStroke: null, pointerId: null, drawing: false };
+    renderTraceBoard();
+  }
+
+  function renderTraceBoard() {
+    var entries = traceEntries();
+    var trace = ensureTraceState();
+    var entry = entries[trace.index] || entries[0];
+    $$('#trace-script button').forEach(function (button) {
+      var active = button.dataset.traceScript === store.prefs.traceScript;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    if (!entry) return;
+    var charEl = $('#trace-char');
+    if (charEl) charEl.textContent = entry.char;
+    var meta = $('#trace-meta');
+    if (meta) {
+      var typeLabel = TYPE_LABEL[entry.type] || '';
+      meta.textContent =
+        SCRIPT_LABEL[entry.script] + ' · ' + entry.romaji + ' · ' + (trace.index + 1) + ' / ' + entries.length +
+        (typeLabel ? ' · ' + typeLabel : '');
+    }
+    drawTraceBoard();
+  }
+
+  function initTraceBoard() {
+    var canvas = $('#trace-canvas');
+    if (!canvas) return;
+    if (!window.PointerEvent) {
+      canvas.addEventListener('mousedown', tracePointerDown);
+      window.addEventListener('mousemove', function (event) {
+        if (app.trace && app.trace.drawing) tracePointerMove({ currentTarget: canvas, clientX: event.clientX, clientY: event.clientY, pointerId: null, preventDefault: function () {} });
+      });
+      window.addEventListener('mouseup', function () { tracePointerUp({ pointerId: null }); });
+    } else {
+      canvas.addEventListener('pointerdown', tracePointerDown);
+      canvas.addEventListener('pointermove', tracePointerMove);
+      canvas.addEventListener('pointerup', tracePointerUp);
+      canvas.addEventListener('pointercancel', tracePointerUp);
+    }
+    canvas.addEventListener('touchstart', function (event) {
+      if (window.PointerEvent) return;
+      var touch = event.touches && event.touches[0];
+      if (!touch) return;
+      tracePointerDown({ currentTarget: canvas, clientX: touch.clientX, clientY: touch.clientY, pointerId: null, preventDefault: function () { event.preventDefault(); } });
+    }, { passive: false });
+    canvas.addEventListener('touchmove', function (event) {
+      if (window.PointerEvent) return;
+      var touch = event.touches && event.touches[0];
+      if (!touch) return;
+      tracePointerMove({ currentTarget: canvas, clientX: touch.clientX, clientY: touch.clientY, pointerId: null, preventDefault: function () { event.preventDefault(); } });
+    }, { passive: false });
+    canvas.addEventListener('touchend', function (event) {
+      if (window.PointerEvent) return;
+      event.preventDefault();
+      tracePointerUp({ pointerId: null });
+    }, { passive: false });
+    window.addEventListener('resize', function () {
+      if (app.traceReady) {
+        drawTraceBoard();
+        renderGoalCards();
+      }
+    });
+    app.traceReady = true;
+    renderTraceBoard();
   }
 
   function shuffle(list) {
@@ -1022,6 +1622,8 @@
 
     if (view === 'chart') {
       renderChart();
+      renderGoalCards();
+      if (app.traceReady) renderTraceBoard();
     }
     if (view === 'practice') {
       renderPracticeSettings();
@@ -1913,6 +2515,7 @@
         }
       }
     }
+    updateSrsBanner();
   }
 
   function bindPrefGroup(selector, key, transform) {
@@ -2024,12 +2627,17 @@
       ? getWrongItems().map(function (item) {
           return item.entry;
         })
-      : KANA.getEntries(prefs.practiceScript, prefs.scope);
+      : options.srs
+        ? srsDueItems()
+        : KANA.getEntries(prefs.practiceScript, prefs.scope);
 
     if (!pool.length) {
       if (options.wrong) {
         toast('错题本已经清空了，先去练一轮吧');
         backToSetup();
+      } else if (options.srs) {
+        toast('今天没有到期的复习内容，先去练习新假名吧');
+        if (app.practiceScreen !== 'result') backToSetup();
       } else {
         toast('这个范围里还没有可练习的假名');
       }
@@ -2062,10 +2670,10 @@
     var total = Math.min(options.wrong ? 10 : prefs.count, questionPool.length);
     var scopeText = prefs.scope === 'all' ? '全部' : KANA.typeMeta[prefs.scope].label;
     var scriptText = prefs.practiceScript === 'mixed' ? '混合' : SCRIPT_LABEL[prefs.practiceScript];
-    var recentKey = options.wrong
+    var recentKey = options.wrong || options.srs
       ? ''
       : mode + ':' + prefs.practiceScript + ':' + prefs.scope;
-    var queue = options.wrong
+    var queue = options.wrong || options.srs
       ? shuffle(questionPool).slice(0, total)
       : pickFresh(questionPool, total, recentKey);
 
@@ -2094,19 +2702,23 @@
       }
     }
 
-    var modeLabel = options.wrong ? '错题重练' : MODES[mode].label;
+    var modeLabel = options.wrong ? '错题重练' : options.srs ? '今日复习' : MODES[mode].label;
     app.quiz = {
       mode: mode,
       modeLabel: modeLabel,
-      subLabel: options.wrong
-        ? '错题重练 · 共 ' + queue.length + ' 题'
-        : modeLabel + ' · ' + scriptText + ' · ' + scopeText,
-      detail: options.wrong
-        ? '错题重练 · ' + queue.length + ' 题'
-        : scriptText + ' · ' + scopeText + ' · ' + queue.length + ' 题',
+      subLabel: options.srs
+        ? '今日复习 · 共 ' + queue.length + ' 题'
+        : options.wrong
+          ? '错题重练 · 共 ' + queue.length + ' 题'
+          : modeLabel + ' · ' + scriptText + ' · ' + scopeText,
+      detail: options.srs
+        ? '今日复习 · ' + queue.length + ' 题'
+        : options.wrong
+          ? '错题重练 · ' + queue.length + ' 题'
+          : scriptText + ' · ' + scopeText + ' · ' + queue.length + ' 题',
       queue: queue,
       asks: asks,
-      optionPool: options.wrong ? ALL : pool,
+      optionPool: options.wrong || options.srs ? ALL : pool,
       index: 0,
       score: 0,
       streak: 0,
@@ -2116,6 +2728,7 @@
       mistakes: [],
       current: null,
       wrongMode: !!options.wrong,
+      srsMode: !!options.srs,
       startedAt: Date.now(),
       record: null
     };
@@ -2331,6 +2944,8 @@
     store.stats.total += 1;
     if (correct) store.stats.correct += 1;
     store.stats.bestStreak = Math.max(store.stats.bestStreak, quiz.bestStreak);
+    srsRecord(question.entry.id, correct);
+    recordDailyAnswer(correct);
     saveStore();
     playTone(correct ? 'default' : 'wrong');
     updateQuizHud();
@@ -2504,7 +3119,7 @@
     modeStats.sessions += 1;
     modeStats.bestAccuracy = Math.max(modeStats.bestAccuracy, accuracy);
     store.stats.sessions += 1;
-    var record = addRecord(quiz.wrongMode ? 'review' : quiz.mode, {
+    var record = addRecord(quiz.wrongMode || quiz.srsMode ? 'review' : quiz.mode, {
       timeMs: elapsed,
       accuracy: accuracy,
       detail: quiz.detail
@@ -2724,6 +3339,8 @@
     if (!flash || !flash.flipped || !flash.queue.length) return;
     var entry = flash.queue.shift();
     setMastery(entry.id, 'review');
+    srsRecord(entry.id, false);
+    recordDailyAnswer(false);
     saveStore();
     flash.queue.push(entry);
     flash.flipped = false;
@@ -2737,6 +3354,8 @@
     if (!flash || !flash.flipped || !flash.queue.length) return;
     var entry = flash.queue.shift();
     setMastery(entry.id, 'known');
+    srsRecord(entry.id, true);
+    recordDailyAnswer(true);
     flash.known += 1;
     saveStore();
     refreshChartCell(entry.id);
@@ -3239,6 +3858,8 @@
       build.lastGain = gained;
       build.currentSolved = true;
       if (build.wrongAttempts === 0) build.firstTry += 1;
+      recordDailyAnswer(true);
+      saveStore();
       build.feedback = {
         type: 'correct',
         title: '拼对了！+' + gained + ' 分',
@@ -3739,6 +4360,9 @@
     } else {
       playTone('wrong');
     }
+    srsRecord(q.entry.id, correct);
+    recordDailyAnswer(correct);
+    saveStore();
     var shown = String(raw).trim();
     if (shown.length > 24) shown = shown.slice(0, 24) + '…';
     l.feedback = { correct: correct, raw: raw, shown: shown || '（空）' };
@@ -3903,6 +4527,7 @@
       user: null,
       expiresAt: '',
       lastSyncAt: '',
+      syncVersion: 0,
       busy: false,
       message: null,
       autoMessage: ''
@@ -3928,11 +4553,13 @@
       }
       fresh.expiresAt = typeof parsed.expiresAt === 'string' ? parsed.expiresAt : '';
       fresh.lastSyncAt = typeof parsed.lastSyncAt === 'string' ? parsed.lastSyncAt : '';
+      fresh.syncVersion = Math.max(0, Math.floor(Number(parsed.syncVersion) || 0));
       if (!fresh.token || !fresh.user) {
         fresh.token = '';
         fresh.user = null;
         fresh.expiresAt = '';
         fresh.lastSyncAt = '';
+        fresh.syncVersion = 0;
       }
       return fresh;
     } catch (err) {
@@ -3949,7 +4576,8 @@
           token: cloud.token,
           user: cloud.user,
           expiresAt: cloud.expiresAt,
-          lastSyncAt: cloud.lastSyncAt
+          lastSyncAt: cloud.lastSyncAt,
+          syncVersion: cloud.syncVersion || 0
         })
       );
     } catch (err) {
@@ -3966,6 +4594,7 @@
     cloud.user = null;
     cloud.expiresAt = '';
     cloud.lastSyncAt = '';
+    cloud.syncVersion = 0;
     cloud.autoMessage = '';
     saveCloud();
   }
@@ -4150,9 +4779,13 @@
     if (serverInput) serverInput.disabled = logged || busy;
     var saveServer = $('#cloud-save-server');
     if (saveServer) saveServer.disabled = logged || busy;
-    ['#cloud-login', '#cloud-register', '#cloud-upload', '#cloud-restore', '#cloud-logout'].forEach(function (selector) {
+    ['#cloud-login', '#cloud-register', '#cloud-upload', '#cloud-restore', '#cloud-logout', '#cloud-change-password', '#cloud-delete-account'].forEach(function (selector) {
       var button = $(selector);
       if (button) button.disabled = busy;
+    });
+    ['#cloud-old-password', '#cloud-new-password'].forEach(function (selector) {
+      var input = $(selector);
+      if (input) input.disabled = busy || !logged;
     });
     var current = $('#cloud-server-current');
     if (current) current.textContent = '当前接口：' + cloudDisplayServer();
@@ -4227,6 +4860,24 @@
       '<button type="button" class="btn btn-soft btn-xs" id="cloud-restore"' + (busy ? ' disabled' : '') + '>从云端恢复</button>' +
       '<button type="button" class="btn btn-ghost btn-xs" id="cloud-logout"' + (busy ? ' disabled' : '') + '>退出登录</button>' +
       '</div>' +
+      '<div class="cloud-manage">' +
+      '<form class="cloud-change-password" id="cloud-change-password-form" autocomplete="off">' +
+      '<div class="cloud-manage-head"><strong>修改密码</strong><span>验证当前密码后生效，其他设备会退出登录</span></div>' +
+      '<div class="cloud-password-row">' +
+      '<label class="cloud-field" for="cloud-old-password"><span>当前密码</span>' +
+      '<input type="password" id="cloud-old-password" name="current-password" maxlength="128" placeholder="当前密码" autocomplete="current-password"' + (busy ? ' disabled' : '') + '>' +
+      '</label>' +
+      '<label class="cloud-field" for="cloud-new-password"><span>新密码</span>' +
+      '<input type="password" id="cloud-new-password" name="new-password" maxlength="128" placeholder="至少 6 位" autocomplete="new-password"' + (busy ? ' disabled' : '') + '>' +
+      '</label>' +
+      '<button type="submit" class="btn btn-soft btn-xs" id="cloud-change-password"' + (busy ? ' disabled' : '') + '>修改密码</button>' +
+      '</div>' +
+      '</form>' +
+      '<div class="cloud-danger-zone">' +
+      '<div><strong>注销账号</strong><span>永久删除账号、云端同步进度和成绩数据，无法恢复。</span></div>' +
+      '<button type="button" class="btn btn-ghost btn-xs danger-btn" id="cloud-delete-account"' + (busy ? ' disabled' : '') + '>注销账号</button>' +
+      '</div>' +
+      '</div>' +
       '</div>' +
       '<p class="' + msgClass + '" id="cloud-message" role="status" aria-live="polite">' + (m && m.text ? esc(m.text) : '') + '</p>' +
       '<p class="cloud-auto-status" id="cloud-auto-status" aria-live="polite">' + esc(cloud.autoMessage || '') + '</p>' +
@@ -4276,6 +4927,7 @@
         cloud.user = { id: data.user.id || 0, username: data.user.username };
         cloud.expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : '';
         cloud.lastSyncAt = '';
+        cloud.syncVersion = 0;
         cloud.busy = false;
         cloud.autoMessage = '';
         app.cloudForm.username = '';
@@ -4323,6 +4975,88 @@
       });
   }
 
+  function cloudChangePassword() {
+    if (cloud.busy) return;
+    if (!isCloudLoggedIn()) {
+      setCloudMessage('error', '请先登录云端账号。');
+      refreshCloudPanel();
+      return;
+    }
+    var oldEl = $('#cloud-old-password');
+    var newEl = $('#cloud-new-password');
+    var oldPassword = oldEl ? oldEl.value : '';
+    var newPassword = newEl ? newEl.value : '';
+    if (!oldPassword || !newPassword) {
+      setCloudMessage('error', '请输入当前密码和新密码。');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setCloudMessage('error', '新密码至少需要 6 位。');
+      return;
+    }
+    if (newPassword.length > 128) {
+      setCloudMessage('error', '新密码不能超过 128 位。');
+      return;
+    }
+    if (newPassword === oldPassword) {
+      setCloudMessage('error', '新密码不能与当前密码相同。');
+      return;
+    }
+    cloud.busy = true;
+    setCloudMessage('info', '正在修改密码…');
+    refreshCloudPanel();
+    cloudRequest(
+      'POST',
+      '/api/auth/change-password',
+      { oldPassword: oldPassword, newPassword: newPassword },
+      { auth: true }
+    )
+      .then(function (data) {
+        cloud.busy = false;
+        if (oldEl) oldEl.value = '';
+        if (newEl) newEl.value = '';
+        setCloudMessage('ok', (data && typeof data.message === 'string' && data.message) || '密码已修改。');
+        refreshCloudPanel();
+      })
+      .catch(function (err) {
+        cloud.busy = false;
+        setCloudMessage('error', '修改密码失败：' + cloudErrorMessage(err));
+        refreshCloudPanel();
+      });
+  }
+
+  function cloudDeleteAccount() {
+    if (cloud.busy) return;
+    if (!isCloudLoggedIn()) {
+      setCloudMessage('error', '请先登录云端账号。');
+      refreshCloudPanel();
+      return;
+    }
+    var username = cloud.user.username;
+    if (!window.confirm('确定要注销账号「' + username + '」吗？此操作会删除账号和云端数据。')) {
+      setCloudMessage('info', '已取消注销账号。');
+      refreshCloudPanel();
+      return;
+    }
+    if (!window.confirm('再次确认：注销后账号、云端同步进度和成绩数据将永久删除，无法恢复。确定继续吗？')) {
+      setCloudMessage('info', '已取消注销账号。');
+      refreshCloudPanel();
+      return;
+    }
+    cloud.busy = true;
+    setCloudMessage('info', '正在注销账号…');
+    refreshCloudPanel();
+    cloudRequest('DELETE', '/api/account', undefined, { auth: true })
+      .then(function () {
+        finishCloudLogout('账号已注销，本地学习进度仍保留在本机。', 'ok');
+      })
+      .catch(function (err) {
+        cloud.busy = false;
+        setCloudMessage('error', '注销账号失败：' + cloudErrorMessage(err));
+        refreshCloudPanel();
+      });
+  }
+
   function saveCloudServer() {
     if (cloud.busy || isCloudLoggedIn()) return;
     var normalized;
@@ -4342,27 +5076,31 @@
     renderProgress();
   }
 
-  function cloudUpload() {
+  function cloudUpload(force) {
     if (cloud.busy) return;
     if (!isCloudLoggedIn()) {
       setCloudMessage('error', '请先登录云端账号。');
       return;
     }
     cloud.busy = true;
-    setCloudMessage('info', '正在上传进度…');
+    setCloudMessage('info', force ? '正在用本机进度覆盖云端…' : '正在上传进度…');
     refreshCloudPanel();
-    cloudRequest(
-      'PUT',
-      '/api/sync',
-      { data: store, clientUpdatedAt: new Date().toISOString() },
-      { auth: true }
-    )
+    var payload = { data: store, clientUpdatedAt: new Date().toISOString() };
+    if (!force) {
+      payload.baseVersion = cloud.syncVersion || 0;
+      if (cloud.lastSyncAt) payload.baseUpdatedAt = cloud.lastSyncAt;
+    }
+    cloudRequest('PUT', '/api/sync', payload, { auth: true })
       .then(function (data) {
         cloud.busy = false;
         cloud.lastSyncAt =
           data && typeof data.updatedAt === 'string' && data.updatedAt
             ? data.updatedAt
             : new Date().toISOString();
+        cloud.syncVersion =
+          data && typeof data.version === 'number' && isFinite(data.version)
+            ? Math.max(0, Math.floor(data.version))
+            : cloud.syncVersion || 0;
         saveCloud();
         var bytesText = data && typeof data.bytes === 'number' ? '（' + formatCloudBytes(data.bytes) + '）' : '';
         setCloudMessage('ok', '进度已上传到云端' + bytesText + '。');
@@ -4370,16 +5108,29 @@
       })
       .catch(function (err) {
         cloud.busy = false;
+        if (!force && err && err.status === 409 && err.code === 'sync_conflict') {
+          refreshCloudPanel();
+          if (window.confirm(cloudErrorMessage(err) + '\n\n确定仍要用本机进度覆盖云端吗？')) {
+            cloudUpload(true);
+          } else {
+            setCloudMessage('info', '已取消上传，可点击「从云端恢复」获取最新进度。');
+            refreshCloudPanel();
+          }
+          return;
+        }
         setCloudMessage('error', '上传失败：' + cloudErrorMessage(err));
         refreshCloudPanel();
       });
   }
 
-  function applyRestoredStore(data, updatedAt) {
+  function applyRestoredStore(data, updatedAt, syncVersion) {
     stopTimer();
     resetSpeechLab();
     store = loadStore(JSON.stringify(data));
     saveStore();
+    if (typeof syncVersion === 'number' && isFinite(syncVersion)) {
+      cloud.syncVersion = Math.max(0, Math.floor(syncVersion));
+    }
     app.quiz = null;
     app.flash = null;
     app.memory = null;
@@ -4399,7 +5150,10 @@
       typeof updatedAt === 'string' && updatedAt ? updatedAt : cloud.lastSyncAt;
     saveCloud();
     setCloudMessage('ok', '已从云端恢复学习进度。');
+    applyTheme();
     renderChart();
+    renderGoalCards();
+    renderTraceBoard();
     updateSoundUI();
     renderPracticeSettings();
     syncPracticeScreen();
@@ -4432,7 +5186,7 @@
           refreshCloudPanel();
           return;
         }
-        applyRestoredStore(data.data, data.updatedAt);
+        applyRestoredStore(data.data, data.updatedAt, data.version);
       })
       .catch(function (err) {
         cloud.busy = false;
@@ -4695,6 +5449,7 @@
 
     var html =
       renderCloudAccount() +
+      '<div id="progress-goal">' + goalCardHTML() + '</div>' +
       '<div class="stats-grid">' +
       statCard('累计答题', stats.total, '题') +
       statCard('总正确率', accuracy === null ? '—' : accuracy + '%', stats.total ? '答对 ' + stats.correct + ' 题' : '暂无数据') +
@@ -4782,6 +5537,7 @@
     app.memory = null;
     app.build = null;
     app.lesson = null;
+    app.trace = null;
     app.chartRevealed = {};
     app.leaderboardFilter = 'all';
     app.practiceScreen = 'setup';
@@ -4793,7 +5549,10 @@
       }
     }
     app.audioCtx = null;
+    applyTheme();
     renderChart();
+    renderGoalCards();
+    renderTraceBoard();
     updateSoundUI();
     renderPracticeSettings();
     renderProgress();
@@ -4834,7 +5593,8 @@
     if (action === 'retry') {
       var mode = current.mode;
       var wrongMode = current.wrongMode;
-      startQuiz(mode, { wrong: wrongMode });
+      if (current.srsMode) startSrsReview();
+      else startQuiz(mode, { wrong: wrongMode });
     } else if (action === 'back') {
       backToSetup();
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -4942,6 +5702,10 @@
       cloudLogout();
       return;
     }
+    if (event.target.closest('#cloud-delete-account')) {
+      cloudDeleteAccount();
+      return;
+    }
     var speakButton = event.target.closest('[data-speak]');
     if (speakButton) {
       var entry = BY_ID[speakButton.dataset.speak];
@@ -4973,9 +5737,13 @@
   }
 
   function onProgressSubmit(event) {
-    if (event.target && event.target.id === 'cloud-auth-box') {
+    if (!event.target) return;
+    if (event.target.id === 'cloud-auth-box') {
       event.preventDefault();
       cloudAuth('login');
+    } else if (event.target.id === 'cloud-change-password-form') {
+      event.preventDefault();
+      cloudChangePassword();
     }
   }
 
@@ -5230,6 +5998,36 @@
     var soundToggle = $('#sound-toggle');
     if (soundToggle) soundToggle.addEventListener('click', toggleSound);
 
+    var themeToggle = $('#theme-toggle');
+    if (themeToggle) themeToggle.addEventListener('click', cycleTheme);
+
+    var traceScript = $('#trace-script');
+    if (traceScript) {
+      traceScript.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-trace-script]');
+        if (!button) return;
+        traceSetScript(button.dataset.traceScript);
+      });
+    }
+    var traceClearBtn = $('#trace-clear');
+    if (traceClearBtn) traceClearBtn.addEventListener('click', traceClear);
+    var traceNextBtn = $('#trace-next');
+    if (traceNextBtn) traceNextBtn.addEventListener('click', traceNext);
+
+    document.addEventListener('click', function (event) {
+      if (!event.target || !event.target.closest) return;
+      var goalBtn = event.target.closest('[data-goal-target]');
+      if (goalBtn) {
+        setGoalTarget(goalBtn.dataset.goalTarget);
+        return;
+      }
+      var srsBtn = event.target.closest('[data-start-srs]');
+      if (srsBtn && !srsBtn.disabled) startSrsReview();
+    });
+
+    var startSrs = $('#start-srs');
+    if (startSrs) startSrs.addEventListener('click', startSrsReview);
+
     var maskToggle = $('#chart-mask-toggle');
     if (maskToggle) maskToggle.addEventListener('click', toggleChartMask);
     var revealAllBtn = $('#chart-reveal-all');
@@ -5299,11 +6097,15 @@
   }
 
   function init() {
+    initThemeWatcher();
+    applyTheme();
     renderModeCards();
     renderChart();
+    renderGoalCards();
     updateSoundUI();
     renderPracticeSettings();
     bindEvents();
+    initTraceBoard();
     if (window.KanaTutor && typeof window.KanaTutor.init === 'function') {
       window.KanaTutor.init({ getContext: getTutorContext });
     }
@@ -5318,6 +6120,7 @@
         username: cloud.user ? cloud.user.username : '',
         expiresAt: cloud.expiresAt,
         lastSyncAt: cloud.lastSyncAt,
+        syncVersion: cloud.syncVersion || 0,
         busy: !!cloud.busy,
         message: cloud.message ? { tone: cloud.message.tone, text: cloud.message.text } : null,
         autoMessage: cloud.autoMessage,
@@ -5352,7 +6155,26 @@
     lessonIds: LESSONS.map(function (lesson) {
       return lesson.id;
     }),
-    buildWords: BUILD_WORDS
+    buildWords: BUILD_WORDS,
+    getSrsDueCount: countSrsDue,
+    getThemeMode: function () {
+      return store.prefs.theme;
+    },
+    traceInfo: function () {
+      var entries = traceEntries();
+      var trace = ensureTraceState();
+      var entry = entries[trace.index] || null;
+      return {
+        script: store.prefs.traceScript,
+        index: trace.index,
+        total: entries.length,
+        char: entry ? entry.char : '',
+        romaji: entry ? entry.romaji : '',
+        type: entry ? entry.type : '',
+        strokes: trace.strokes.length,
+        drawing: !!trace.drawing
+      };
+    }
   };
 
   if (document.readyState === 'loading') {

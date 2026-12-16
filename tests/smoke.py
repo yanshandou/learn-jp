@@ -6434,6 +6434,14 @@ CLOUD_RESTORE_STORE = {
         }
     ],
     "recent": {},
+    "goal": {
+        "dailyTarget": 30,
+        "days": {},
+        "stamps": 0,
+    },
+    "srs": {
+        "h:あ": {"stage": 2, "interval": 7, "due": 1000, "last": 1000, "lapses": 0},
+    },
     "prefs": {
         "chartScript": "kata",
         "practiceScript": "hira",
@@ -6525,7 +6533,7 @@ def cloud_make_handler(mock):
         query = urllib.parse.parse_qs(parsed.query)
         cors = {
             "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
             "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept",
             "Access-Control-Max-Age": "600",
         }
@@ -6619,6 +6627,49 @@ def cloud_make_handler(mock):
             send(route, 200, {"ok": True}, cors)
             return
 
+        if path == "/api/auth/change-password" and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            old_password = body.get("oldPassword") if isinstance(body, dict) else ""
+            new_password = body.get("newPassword") if isinstance(body, dict) else ""
+            if not isinstance(old_password, str) or not old_password:
+                send(route, 400, {"error": {"message": "请输入当前密码。", "code": "invalid_input"}}, cors)
+                return
+            if not isinstance(new_password, str) or len(new_password) < 6:
+                send(route, 400, {"error": {"message": "密码至少需要 6 位。", "code": "invalid_input"}}, cors)
+                return
+            if len(new_password) > 128:
+                send(route, 400, {"error": {"message": "密码不能超过 128 位。", "code": "invalid_input"}}, cors)
+                return
+            if new_password == old_password:
+                send(route, 400, {"error": {"message": "新密码不能与当前密码相同。", "code": "password_unchanged"}}, cors)
+                return
+            if mock["users"].get(user) != old_password:
+                send(route, 400, {"error": {"message": "当前密码不正确。", "code": "invalid_old_password"}}, cors)
+                return
+            mock["users"][user] = new_password
+            for other_token, other_user in list(mock["tokens"].items()):
+                if other_user == user and other_token != token:
+                    mock["tokens"].pop(other_token, None)
+            send(route, 200, {"ok": True, "message": "密码已修改，其他设备已退出登录。"}, cors)
+            return
+
+        if path == "/api/account" and method == "DELETE":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            mock["users"].pop(user, None)
+            for other_token, other_user in list(mock["tokens"].items()):
+                if other_user == user:
+                    mock["tokens"].pop(other_token, None)
+            mock["sync"].pop(user, None)
+            mock.setdefault("sync_version", {}).pop(user, None)
+            mock.setdefault("sync_updated", {}).pop(user, None)
+            mock["scores"] = [item for item in mock["scores"] if item.get("username") != user]
+            send(route, 200, {"ok": True}, cors)
+            return
+
         if path == "/api/sync" and method == "PUT":
             if fail == "unauthorized" or not user:
                 unauthorized()
@@ -6626,13 +6677,74 @@ def cloud_make_handler(mock):
             if fail == "sync_500":
                 send(route, 500, {"error": {"message": "云端保存失败，请稍后重试。", "code": "internal_error"}}, cors)
                 return
+            versions = mock.setdefault("sync_version", {})
+            updated = mock.setdefault("sync_updated", {})
+            has_existing = user in mock["sync"]
+            current_version = versions.get(user, 0)
+            current_updated = updated.get(user) if has_existing else None
+            if isinstance(body, dict):
+                base_version = body.get("baseVersion")
+                base_updated = body.get("baseUpdatedAt")
+                if base_version is not None:
+                    if isinstance(base_version, bool) or not isinstance(base_version, int) or base_version < 0:
+                        send(route, 400, {"error": {"message": "请求参数有误。", "code": "invalid_input"}}, cors)
+                        return
+                    if has_existing and base_version != current_version:
+                        send(
+                            route,
+                            409,
+                            {
+                                "error": {
+                                    "message": "云端进度已在其他设备更新，请先恢复云端进度，或确认覆盖后再上传。",
+                                    "code": "sync_conflict",
+                                }
+                            },
+                            cors,
+                        )
+                        return
+                    if not has_existing and base_version != 0:
+                        send(
+                            route,
+                            409,
+                            {
+                                "error": {
+                                    "message": "云端还没有保存的进度，版本信息已过期，请刷新后重试。",
+                                    "code": "sync_conflict",
+                                }
+                            },
+                            cors,
+                        )
+                        return
+                if base_updated is not None:
+                    if not isinstance(base_updated, str):
+                        send(route, 400, {"error": {"message": "请求参数有误。", "code": "invalid_input"}}, cors)
+                        return
+                    if has_existing and base_updated != current_updated:
+                        send(
+                            route,
+                            409,
+                            {
+                                "error": {
+                                    "message": "云端进度已在其他设备更新，请先恢复云端进度，或确认覆盖后再上传。",
+                                    "code": "sync_conflict",
+                                }
+                            },
+                            cors,
+                        )
+                        return
             data = body.get("data") if isinstance(body, dict) and "data" in body else body
             mock["sync"][user] = data
+            new_version = current_version + 1
+            versions[user] = new_version
+            clock = mock.get("sync_clock", 0) + 1
+            mock["sync_clock"] = clock
+            stamp = "2026-12-16T10:%02d:00Z" % (clock % 60)
+            updated[user] = stamp
             size = len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
             send(
                 route,
                 200,
-                {"ok": True, "updatedAt": "2026-12-16T09:30:00Z", "bytes": size, "maxBytes": 524288},
+                {"ok": True, "updatedAt": stamp, "version": new_version, "bytes": size, "maxBytes": 524288},
                 cors,
             )
             return
@@ -6641,15 +6753,23 @@ def cloud_make_handler(mock):
             if fail == "unauthorized" or not user:
                 unauthorized()
                 return
+            versions = mock.setdefault("sync_version", {})
+            updated = mock.setdefault("sync_updated", {})
             if fail == "sync_empty" or user not in mock["sync"]:
-                send(route, 200, {"data": None, "updatedAt": None, "bytes": 0, "maxBytes": 524288}, cors)
+                send(route, 200, {"data": None, "updatedAt": None, "version": 0, "bytes": 0, "maxBytes": 524288}, cors)
                 return
             data = mock["sync"][user]
             size = len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
             send(
                 route,
                 200,
-                {"data": data, "updatedAt": "2026-12-16T09:30:00Z", "bytes": size, "maxBytes": 524288},
+                {
+                    "data": data,
+                    "updatedAt": updated.get(user, "2026-12-16T09:30:00Z"),
+                    "version": versions.get(user, 0),
+                    "bytes": size,
+                    "maxBytes": 524288,
+                },
                 cors,
             )
             return
@@ -6871,8 +6991,14 @@ def test_cloud_account(browser):
         T.check(put_calls[0]["auth"].startswith("Bearer "), "上传携带 Authorization")
         T.check(isinstance(put_calls[0]["body"], dict) and "data" in put_calls[0]["body"], "上传请求体包含 data 字段")
         T.check(isinstance(put_calls[0]["body"].get("clientUpdatedAt"), str), "上传请求体包含 clientUpdatedAt")
+        T.eq(put_calls[0]["body"].get("baseVersion"), 0, "首次上传携带 baseVersion=0")
+        T.check("baseUpdatedAt" not in put_calls[0]["body"], "首次上传不携带 baseUpdatedAt")
         T.eq(put_calls[0]["body"]["data"]["stats"]["total"], 12, "上传内容为当前本地学习进度")
+        T.eq(put_calls[0]["body"]["data"]["goal"]["dailyTarget"], 20, "上传快照包含每日目标默认值")
+        T.check(isinstance(put_calls[0]["body"]["data"].get("srs"), dict), "上传快照包含 SRS 数据")
         T.eq(mock["sync"]["云端用户"]["stats"]["total"], 12, "Mock 云端收到最新进度")
+        T.eq(mock["sync_version"]["云端用户"], 1, "Mock 云端同步版本递增到 1")
+        T.eq(cloud_state(page)["syncVersion"], 1, "首次上传后本地同步版本更新为 1")
         T.check(not page.locator("#cloud-last-sync").inner_text() == "尚未同步过进度", "上传后显示最近同步时间")
         state_after_upload = cloud_state(page)
         T.check(bool(state_after_upload["lastSyncAt"]), "状态记录最近同步时间")
@@ -6908,8 +7034,12 @@ def test_cloud_account(browser):
         restored = get_store(page)
         T.eq(restored["stats"]["total"], 77, "云端恢复写入本地累计答题")
         T.eq(restored["prefs"]["count"], 20, "云端恢复写入偏好设置")
+        T.eq(restored["goal"]["dailyTarget"], 30, "云端恢复写入每日目标")
+        T.eq(restored["srs"]["h:あ"]["stage"], 2, "云端恢复写入 SRS 记录")
         T.check(any(r["category"] == "flash" and r["timeMs"] == 30000 and r["detail"] == "云端恢复成绩" for r in restored["records"]), "云端恢复写入成绩记录")
         T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "77", "恢复后统计卡片立即刷新")
+        T.eq(page.locator("#progress-goal [data-goal-target-label]").inner_text(), "30", "恢复后记录页目标显示云端值")
+        T.eq(page.locator("#progress-goal [data-srs-count]").inner_text(), "1", "恢复后记录页到期复习数显示云端值")
         T.check("2026-12-16" in page.locator("#cloud-last-sync").inner_text(), "恢复后显示云端更新时间")
         T.check("已从云端恢复学习进度" in page.locator("#cloud-account").inner_text(), "恢复成功提示显示在云端账号区")
         T.eq(page.locator("#leaderboard h2").inner_text(), "个人排行榜", "恢复后排行榜保持当前范围")
@@ -7011,6 +7141,755 @@ def test_cloud_account(browser):
         mock["fail"] = None
         T.eq(page.evaluate("window.__xss || null"), None, "全程未执行注入脚本")
         assert_cloud_clean(monitor, "云端账号与全站排行榜")
+    finally:
+        context.close()
+
+
+def canvas_signature(page):
+    return page.evaluate(
+        """() => {
+          const canvas = document.getElementById('trace-canvas');
+          if (!canvas) return null;
+          const ctx = canvas.getContext('2d');
+          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          let sum = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            sum = (sum * 31 + data[i] + data[i + 1] * 3 + data[i + 2] * 7 + data[i + 3] * 11) >>> 0;
+          }
+          return sum;
+        }"""
+    )
+
+
+def rgb_luminance(value):
+    nums = [int(n) for n in re.findall(r"\d+", value or "")[:3]]
+    if len(nums) < 3:
+        return 0
+    return 0.2126 * nums[0] + 0.7152 * nums[1] + 0.0722 * nums[2]
+
+
+def test_goal_srs(browser):
+    context, page, monitor = new_context(browser)
+    try:
+        T.eq(page.locator("#home-goal .goal-card").count(), 1, "首页显示每日目标卡片")
+        T.eq(page.locator("#home-goal [data-goal-answered]").inner_text(), "0", "初始今日已答 0 题")
+        T.eq(page.locator("#home-goal [data-goal-target-label]").inner_text(), "20", "每日目标默认 20 题")
+        T.eq(page.locator("#home-goal [data-goal-percent]").inner_text(), "0%", "初始今日进度 0%")
+        T.eq(page.locator("#home-goal [data-goal-fill]").evaluate("(el) => el.style.width"), "0%", "初始进度条宽度 0%")
+        T.eq(page.locator("#home-goal [data-goal-target]").all_inner_texts(), ["10", "20", "30", "50"], "每日目标提供 10/20/30/50 题选项")
+        T.check(
+            "is-active" in page.locator('#home-goal [data-goal-target="20"]').get_attribute("class"),
+            "默认 20 题目标高亮",
+        )
+        T.eq(page.locator("#home-goal [data-goal-streak]").inner_text(), "0", "初始连续学习 0 天")
+        T.eq(page.locator("#home-goal [data-goal-stamps]").inner_text(), "0", "初始累计印章 0 枚")
+        T.eq(page.locator("#home-goal [data-srs-count]").inner_text(), "0", "初始到期复习 0 个")
+        T.eq(page.locator("#home-goal [data-start-srs]").is_disabled(), True, "无到期时不启用今日复习按钮")
+        T.eq(page.locator("#srs-banner").is_hidden(), True, "无到期时隐藏练习页今日复习横幅")
+        T.check("待盖章" in page.locator("#home-goal [data-goal-stamp]").inner_text(), "初始今日印章待盖章")
+
+        page.click('#home-goal [data-goal-target="10"]')
+        page.wait_for_function("() => document.querySelector('#home-goal [data-goal-target-label]').textContent === '10'")
+        T.eq(get_store(page)["goal"]["dailyTarget"], 10, "目标切换到 10 题并写入本地存储")
+        T.eq(page.locator('#home-goal [data-goal-target="10"]').get_attribute("aria-pressed"), "true", "10 题按钮 aria-pressed 正确")
+        T.check("还差 10 题" in page.locator("#home-goal .goal-hint").inner_text(), "目标提示剩余题数")
+        T.check("每日目标已设为 10 题" in page.locator("#toast").inner_text(), "切换目标后 toast 提示")
+
+        page.click('#home-goal [data-goal-target="30"]')
+        page.wait_for_function("() => document.querySelector('#home-goal [data-goal-target-label]').textContent === '30'")
+        T.eq(get_store(page)["goal"]["dailyTarget"], 30, "目标可切换到 30 题")
+        page.click('#home-goal [data-goal-target="50"]')
+        page.wait_for_function("() => document.querySelector('#home-goal [data-goal-target-label]').textContent === '50'")
+        T.eq(get_store(page)["goal"]["dailyTarget"], 50, "目标可切换到 50 题")
+        page.click('#home-goal [data-goal-target="10"]')
+        page.wait_for_function("() => document.querySelector('#home-goal [data-goal-target-label]').textContent === '10'")
+        T.eq(get_store(page)["goal"]["dailyTarget"], 10, "目标可切回 10 题")
+
+        go_practice(page)
+        start_mode(page, "kana2romaji")
+        for index in range(1, 11):
+            wait_question(page, index)
+            answer_correct(page, index)
+            page.click("#next-btn")
+        page.wait_for_selector(".result-ring")
+        T.eq(page.locator(".result-ring strong").inner_text(), "100%", "每日目标测试练习全对")
+        stored = get_store(page)
+        today_key = page.evaluate(
+            """() => {
+              const d = new Date();
+              const p = (n) => String(n).padStart(2, '0');
+              return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+            }"""
+        )
+        day = stored["goal"]["days"].get(today_key, {})
+        T.eq(stored["goal"]["dailyTarget"], 10, "每日目标持久化到 store.goal")
+        T.eq(day.get("answered"), 10, "当日答题数累计到 10")
+        T.eq(day.get("correct"), 10, "当日答对数累计到 10")
+        T.eq(day.get("stamped"), True, "达到目标后当日自动盖章")
+        T.eq(stored["goal"]["stamps"], 1, "累计印章更新为 1")
+        T.eq(len(stored["srs"]), 10, "答题后记录 10 个假名的 SRS 状态")
+        srs_values = list(stored["srs"].values())
+        T.check(
+            all(v["stage"] == 0 and v["interval"] == 1 and v["lapses"] == 0 for v in srs_values),
+            "首次答对写入 SRS stage=0 / 间隔 1 天 / 无遗忘",
+        )
+        T.check(
+            all(v["due"] - v["last"] == 86400000 for v in srs_values),
+            "首次答对 SRS 下次复习时间约为 1 天后",
+        )
+
+        page.click('.result-actions [data-action="back"]')
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        go_view(page, "progress")
+        T.eq(page.locator("#progress-goal .goal-card").count(), 1, "学习记录页显示每日目标卡片")
+        T.eq(page.locator("#progress-goal [data-goal-answered]").inner_text(), "10", "记录页显示今日已答 10 题")
+        T.eq(page.locator("#progress-goal [data-goal-target-label]").inner_text(), "10", "记录页显示今日目标 10 题")
+        T.eq(page.locator("#progress-goal [data-goal-percent]").inner_text(), "100%", "记录页今日进度为 100%")
+        T.eq(page.locator("#progress-goal [data-goal-fill]").evaluate("(el) => el.style.width"), "100%", "记录页进度条宽度 100%")
+        T.check("已达成" in page.locator("#progress-goal .goal-hint").inner_text(), "记录页提示目标已达成")
+        T.eq(page.locator("#progress-goal [data-goal-streak]").inner_text(), "1", "连续学习天数为 1 天")
+        T.eq(page.locator("#progress-goal [data-goal-stamps]").inner_text(), "1", "记录页累计印章为 1 枚")
+        T.check(
+            "is-earned" in page.locator("#progress-goal [data-goal-stamp]").get_attribute("class"),
+            "记录页今日印章为已盖章样式",
+        )
+        T.check("今日已盖章" in page.locator("#progress-goal [data-goal-stamp]").inner_text(), "记录页显示今日已盖章")
+
+        page.evaluate(
+            """() => {
+              const key = 'kanacho:v1';
+              const s = JSON.parse(localStorage.getItem(key));
+              s.srs = { 'h:あ': { stage: 0, interval: 1, due: Date.now() - 1000, last: Date.now() - 2000, lapses: 0 } };
+              localStorage.setItem(key, JSON.stringify(s));
+            }"""
+        )
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        T.eq(page.locator("#home-goal [data-goal-answered]").inner_text(), "10", "刷新后今日进度持久化")
+        T.eq(page.locator("#home-goal [data-goal-target-label]").inner_text(), "10", "刷新后今日目标持久化")
+        T.eq(page.locator("#home-goal [data-goal-streak]").inner_text(), "1", "刷新后连续学习天数保持")
+        T.eq(page.locator("#home-goal [data-goal-stamps]").inner_text(), "1", "刷新后累计印章保持")
+        T.eq(page.locator("#home-goal [data-srs-count]").inner_text(), "1", "首页显示到期复习数量")
+        T.eq(page.locator("#home-goal [data-start-srs]").is_disabled(), False, "有到期时启用今日复习按钮")
+        T.check("今日复习（1）" in page.locator("#home-goal [data-start-srs]").inner_text(), "首页今日复习按钮显示到期数量")
+
+        go_practice(page)
+        T.eq(page.locator("#srs-banner").is_visible(), True, "练习页显示今日复习横幅")
+        T.check("1 个假名到期" in page.locator("#srs-banner-text").inner_text(), "今日复习横幅显示到期数量")
+        T.check("1→3→7→14" in page.locator("#srs-banner-text").inner_text(), "今日复习横幅说明间隔规则")
+        T.check("今日复习（1）" in page.locator("#start-srs").inner_text(), "练习页今日复习按钮显示到期数量")
+        page.click("#start-srs")
+        page.wait_for_function("() => !document.getElementById('quiz-screen').hidden && !!document.getElementById('question-card')")
+        first_q = qdata(page)
+        T.check("今日复习" in page.locator("#quiz-mode-label").inner_text(), "今日复习模式标签正确")
+        T.eq(first_q["mode"], "kana2romaji", "今日复习复用看假名选罗马音交互")
+        T.eq(first_q["kana"], "あ", "今日复习只抽取到期假名")
+        answer_correct(page, 1)
+        after_first = get_store(page)["srs"]["h:あ"]
+        T.eq(after_first["stage"], 1, "答对后 SRS stage 0→1")
+        T.eq(after_first["interval"], 3, "答对后 SRS 间隔变为 3 天")
+        T.eq(after_first["lapses"], 0, "答对不增加遗忘次数")
+        T.check(after_first["due"] - after_first["last"] == 3 * 86400000, "SRS 下次复习时间约为 3 天后")
+        page.click("#quiz-exit")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+
+        def force_due_and_start():
+            page.evaluate(
+                """() => {
+                  const key = 'kanacho:v1';
+                  const s = JSON.parse(localStorage.getItem(key));
+                  s.srs['h:あ'].due = Date.now() - 1000;
+                  localStorage.setItem(key, JSON.stringify(s));
+                }"""
+            )
+            page.reload(wait_until="load")
+            page.wait_for_selector("#chart-sections .kana-cell")
+            go_practice(page)
+            page.wait_for_function("() => !document.getElementById('srs-banner').hidden")
+            page.click("#start-srs")
+            page.wait_for_function("() => !document.getElementById('quiz-screen').hidden && !!document.getElementById('question-card')")
+
+        for expected_stage, expected_interval in [(2, 7), (3, 14), (3, 14)]:
+            force_due_and_start()
+            T.eq(qdata(page)["kana"], "あ", "继续复习同一到期假名")
+            answer_correct(page, 1)
+            info = get_store(page)["srs"]["h:あ"]
+            T.eq(info["stage"], expected_stage, "SRS 答对后 stage 更新为 %d" % expected_stage)
+            T.eq(info["interval"], expected_interval, "SRS 答对后间隔更新为 %d 天" % expected_interval)
+            T.check(
+                info["due"] - info["last"] == expected_interval * 86400000,
+                "SRS 下次复习时间对应 %d 天" % expected_interval,
+            )
+            page.click("#quiz-exit")
+            page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+
+        force_due_and_start()
+        T.eq(get_store(page)["srs"]["h:あ"]["stage"], 3, "进入答错重置前 SRS stage=3")
+        wrong_data = qdata(page)
+        wrong_value = next(o["value"] for o in wrong_data["options"] if o["value"] != wrong_data["answer"])
+        click_option(page, wrong_value)
+        page.wait_for_selector(".feedback.is-wrong")
+        after_wrong = get_store(page)["srs"]["h:あ"]
+        T.eq(after_wrong["stage"], 0, "答错后 SRS 重置 stage=0")
+        T.eq(after_wrong["interval"], 1, "答错后 SRS 间隔重置为 1 天")
+        T.eq(after_wrong["lapses"], 1, "答错后 SRS 遗忘次数加 1")
+        T.check(after_wrong["due"] - after_wrong["last"] == 86400000, "答错后 SRS 下次复习约为 1 天后")
+        page.click("#quiz-exit")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        page.wait_for_function("() => document.getElementById('srs-banner').hidden")
+        T.eq(page.locator("#srs-banner").is_hidden(), True, "无到期假名时隐藏今日复习横幅")
+        page.evaluate("() => document.getElementById('start-srs').click()")
+        page.wait_for_function(
+            "() => { const el = document.getElementById('toast'); return !!el && el.textContent.indexOf('今天没有到期的复习内容') !== -1; }"
+        )
+        T.check("先去练习新假名吧" in page.locator("#toast").inner_text(), "无到期时点击今日复习给出中文提示")
+
+        final_answered = get_store(page)["goal"]["days"][today_key]["answered"]
+        T.eq(final_answered, 15, "今日答题数包含练习与今日复习")
+        page.evaluate(
+            """() => {
+              const key = 'kanacho:v1';
+              const s = JSON.parse(localStorage.getItem(key));
+              const fmt = (d) => {
+                const p = (n) => String(n).padStart(2, '0');
+                return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+              };
+              const now = new Date();
+              now.setHours(12, 0, 0, 0);
+              const y1 = new Date(now);
+              y1.setDate(now.getDate() - 1);
+              const y2 = new Date(now);
+              y2.setDate(now.getDate() - 2);
+              s.goal.dailyTarget = 10;
+              s.goal.days[fmt(y1)] = { answered: 10, correct: 9, target: 10, stamped: true };
+              s.goal.days[fmt(y2)] = { answered: 10, correct: 8, target: 10, stamped: true };
+              s.goal.stamps = 3;
+              localStorage.setItem(key, JSON.stringify(s));
+            }"""
+        )
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        T.eq(page.locator("#home-goal [data-goal-streak]").inner_text(), "3", "连续学习天数统计包含今天与前几天")
+        T.eq(page.locator("#home-goal [data-goal-stamps]").inner_text(), "3", "累计印章统计含历史盖章天数")
+        T.eq(page.locator("#home-goal [data-goal-answered]").inner_text(), str(final_answered), "历史补全后今日进度保持")
+        assert_clean(monitor, "每日目标与连续打卡 / SRS")
+    finally:
+        context.close()
+
+
+def test_trace_board(browser):
+    context, page, monitor = new_context(browser)
+    try:
+        T.eq(page.locator("#trace-panel").is_visible(), True, "首页显示假名手写描红面板")
+        page.locator("#trace-canvas").scroll_into_view_if_needed()
+        page.wait_for_timeout(150)
+        box = page.locator("#trace-canvas").bounding_box()
+        T.check(box is not None and box["width"] > 100 and box["height"] > 100, "描红画布可见且尺寸正常")
+        info0 = page.evaluate("() => window.KanaApp.traceInfo()")
+        T.eq(info0["script"], "hira", "描红默认平假名")
+        T.eq(info0["index"], 0, "描红默认从第一个假名开始")
+        T.eq(info0["total"], 104, "描红平假名共 104 个")
+        T.eq(info0["char"], "あ", "描红默认当前假名为 あ")
+        T.eq(info0["romaji"], "a", "描红当前假名罗马音正确")
+        T.eq(info0["strokes"], 0, "描红初始无笔画")
+        T.eq(page.locator("#trace-char").inner_text(), "あ", "描红当前假名大字显示正确")
+        T.check("平假名 · a · 1 / 104" in page.locator("#trace-meta").inner_text(), "描红元信息正确")
+        T.eq(page.locator("#trace-script [data-trace-script]").count(), 2, "描红提供平假名/片假名切换")
+        T.eq(
+            page.locator('#trace-script [data-trace-script="hira"]').get_attribute("aria-pressed"),
+            "true",
+            "描红默认平假名按钮按下",
+        )
+        sig0 = canvas_signature(page)
+        T.check(sig0 is not None, "描红画布可读取像素")
+
+        cx = box["x"] + box["width"] * 0.32
+        cy = box["y"] + box["height"] * 0.32
+        page.mouse.move(cx, cy)
+        page.mouse.down()
+        page.mouse.move(cx + box["width"] * 0.12, cy + box["height"] * 0.08, steps=6)
+        page.mouse.move(cx + box["width"] * 0.22, cy + box["height"] * 0.2, steps=6)
+        page.mouse.up()
+        info1 = page.evaluate("() => window.KanaApp.traceInfo()")
+        T.eq(info1["strokes"], 1, "鼠标书写新增一笔")
+        T.eq(info1["drawing"], False, "鼠标抬起后结束绘制")
+        sig1 = canvas_signature(page)
+        T.check(sig1 != sig0, "鼠标绘制后画布像素发生变化")
+
+        page.mouse.move(cx + box["width"] * 0.5, cy)
+        page.mouse.down()
+        page.mouse.move(cx + box["width"] * 0.55, cy + box["height"] * 0.15, steps=4)
+        page.mouse.up()
+        T.eq(page.evaluate("() => window.KanaApp.traceInfo().strokes"), 2, "再次书写新增第二笔")
+        page.click("#trace-clear")
+        info_clear = page.evaluate("() => window.KanaApp.traceInfo()")
+        T.eq(info_clear["strokes"], 0, "清空后笔画归零")
+        T.eq(canvas_signature(page), sig0, "清空后画布恢复初始底图")
+
+        page.click("#trace-next")
+        info_next = page.evaluate("() => window.KanaApp.traceInfo()")
+        T.eq(info_next["index"], 1, "下一个切换到第二个假名")
+        T.eq(info_next["char"], "い", "下一个假名显示 い")
+        T.eq(info_next["strokes"], 0, "切换下一个假名后清空笔画")
+        T.eq(page.locator("#trace-char").inner_text(), "い", "下一个假名大字同步更新")
+        T.check("平假名 · i · 2 / 104" in page.locator("#trace-meta").inner_text(), "下一个假名元信息更新")
+        T.check(canvas_signature(page) != sig0, "切换下一个假名后画布底图更新")
+
+        page.click('#trace-script [data-trace-script="kata"]')
+        info_kata = page.evaluate("() => window.KanaApp.traceInfo()")
+        T.eq(info_kata["script"], "kata", "描红切换到片假名")
+        T.eq(info_kata["index"], 0, "切换片假名后回到第一个")
+        T.eq(info_kata["char"], "ア", "片假名首个为 ア")
+        T.check(is_katakana(info_kata["char"]), "片假名模式当前字符为片假名")
+        T.eq(page.locator("#trace-char").inner_text(), "ア", "片假名大字同步显示")
+        T.check("片假名 · a · 1 / 104" in page.locator("#trace-meta").inner_text(), "片假名元信息正确")
+        T.eq(
+            page.locator('#trace-script [data-trace-script="kata"]').get_attribute("aria-pressed"),
+            "true",
+            "片假名按钮按下",
+        )
+        T.eq(get_store(page)["prefs"]["traceScript"], "kata", "描红文字类型写入本地存储")
+        page.screenshot(path=str(ARTIFACTS / "trace-board.png"))
+
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        T.eq(page.evaluate("() => window.KanaApp.traceInfo().script"), "kata", "刷新后描红保持片假名")
+        T.eq(page.locator("#trace-char").inner_text(), "ア", "刷新后片假名字符保持")
+        T.eq(
+            page.locator('#trace-script [data-trace-script="kata"]').get_attribute("aria-pressed"),
+            "true",
+            "刷新后片假名按钮保持按下",
+        )
+        assert_clean(monitor, "桌面端手写描红")
+    finally:
+        context.close()
+
+    context2, page2, monitor2 = new_context(
+        browser, viewport={"width": 390, "height": 844}, mobile=True
+    )
+    try:
+        page2.locator("#trace-panel").scroll_into_view_if_needed()
+        page2.wait_for_timeout(150)
+        box2 = page2.locator("#trace-canvas").bounding_box()
+        T.check(box2 is not None and box2["width"] > 120 and box2["height"] > 120, "390px 描红画布尺寸正常")
+        assert_no_overflow(page2, "390px 描红面板")
+        sig_before = canvas_signature(page2)
+        page2.evaluate(
+            """() => {
+              const canvas = document.getElementById('trace-canvas');
+              const rect = canvas.getBoundingClientRect();
+              const fire = (type, fx, fy) => canvas.dispatchEvent(new PointerEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                pointerId: 11,
+                pointerType: 'touch',
+                isPrimary: true,
+                clientX: rect.left + rect.width * fx,
+                clientY: rect.top + rect.height * fy,
+                buttons: 1
+              }));
+              fire('pointerdown', 0.3, 0.3);
+              fire('pointermove', 0.42, 0.38);
+              fire('pointermove', 0.5, 0.56);
+              fire('pointerup', 0.5, 0.56);
+            }"""
+        )
+        info_touch = page2.evaluate("() => window.KanaApp.traceInfo()")
+        T.eq(info_touch["strokes"], 1, "触屏指针书写新增一笔")
+        T.eq(info_touch["drawing"], False, "触屏指针抬起后结束绘制")
+        T.check(canvas_signature(page2) != sig_before, "触屏书写后画布像素发生变化")
+        page2.screenshot(path=str(ARTIFACTS / "mobile-390-trace.png"))
+        page2.click("#trace-clear")
+        T.eq(page2.evaluate("() => window.KanaApp.traceInfo().strokes"), 0, "触屏书写后清空正常")
+        page2.set_viewport_size({"width": 360, "height": 780})
+        page2.wait_for_timeout(150)
+        assert_no_overflow(page2, "360px 描红面板")
+        assert_clean(monitor2, "移动端手写描红")
+    finally:
+        context2.close()
+
+
+def test_theme(browser):
+    context, page, monitor = new_context(browser)
+    try:
+        system_resolved = page.evaluate(
+            "() => window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'"
+        )
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme-mode')"), "system", "默认主题模式为跟随系统")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme')"), system_resolved, "默认按系统偏好解析主题")
+        T.eq(page.locator("#theme-toggle-label").inner_text(), "跟随系统", "默认主题按钮文案为跟随系统")
+        T.eq(page.locator("#theme-toggle-icon").inner_text(), "◐", "默认主题按钮图标正确")
+        T.eq(page.locator("#theme-toggle").get_attribute("data-theme-mode"), "system", "主题按钮记录当前模式")
+        T.eq(page.evaluate("() => window.KanaApp.getThemeMode()"), "system", "KanaApp 暴露默认主题模式")
+
+        page.click("#theme-toggle")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme-mode')"), "light", "首次切换主题模式变为浅色")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme')"), "light", "浅色模式 data-theme 为 light")
+        T.eq(page.locator("#theme-toggle-label").inner_text(), "浅色", "浅色主题按钮文案正确")
+        T.eq(page.locator("#theme-toggle-icon").inner_text(), "☀", "浅色主题按钮图标正确")
+        T.check("浅色" in page.locator("#theme-toggle").get_attribute("aria-label"), "浅色主题 aria-label 更新")
+        T.eq(page.evaluate("() => window.KanaApp.getThemeMode()"), "light", "浅色主题模式可读取")
+        T.eq(get_store(page)["prefs"]["theme"], "light", "浅色主题写入本地存储")
+        T.eq(page.locator('meta[name="theme-color"]').get_attribute("content"), "#f7f3ea", "浅色主题 meta theme-color 正确")
+        T.eq(page.evaluate("document.documentElement.style.colorScheme"), "light", "浅色主题 color-scheme 为 light")
+        T.check("主题已切换为浅色" in page.locator("#toast").inner_text(), "切换浅色主题 toast 提示正确")
+        styles_light = page.evaluate(
+            """() => {
+              const body = getComputedStyle(document.body);
+              const panel = getComputedStyle(document.querySelector('.panel'));
+              const cell = getComputedStyle(document.querySelector('.kana-cell'));
+              return {
+                bodyBg: body.backgroundColor,
+                bodyColor: body.color,
+                panelBg: panel.backgroundColor,
+                panelColor: panel.color,
+                cellBg: cell.backgroundColor,
+                cellColor: cell.color
+              };
+            }"""
+        )
+        sig_light = canvas_signature(page)
+
+        page.click("#theme-toggle")
+        page.wait_for_timeout(300)
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme-mode')"), "dark", "再次切换主题模式变为深色")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme')"), "dark", "深色模式 data-theme 为 dark")
+        T.eq(page.locator("#theme-toggle-label").inner_text(), "深色", "深色主题按钮文案正确")
+        T.eq(page.locator("#theme-toggle-icon").inner_text(), "☾", "深色主题按钮图标正确")
+        T.check("深色" in page.locator("#theme-toggle").get_attribute("aria-label"), "深色主题 aria-label 更新")
+        T.eq(page.evaluate("() => window.KanaApp.getThemeMode()"), "dark", "深色主题模式可读取")
+        T.eq(get_store(page)["prefs"]["theme"], "dark", "深色主题写入本地存储")
+        T.eq(page.locator('meta[name="theme-color"]').get_attribute("content"), "#11161b", "深色主题 meta theme-color 正确")
+        T.eq(page.evaluate("document.documentElement.style.colorScheme"), "dark", "深色主题 color-scheme 为 dark")
+        T.check("主题已切换为深色" in page.locator("#toast").inner_text(), "切换深色主题 toast 提示正确")
+        styles_dark = page.evaluate(
+            """() => {
+              const body = getComputedStyle(document.body);
+              const panel = getComputedStyle(document.querySelector('.panel'));
+              const cell = getComputedStyle(document.querySelector('.kana-cell'));
+              return {
+                bodyBg: body.backgroundColor,
+                bodyColor: body.color,
+                panelBg: panel.backgroundColor,
+                panelColor: panel.color,
+                cellBg: cell.backgroundColor,
+                cellColor: cell.color
+              };
+            }"""
+        )
+        T.check(styles_dark["bodyBg"] != styles_light["bodyBg"], "暗色模式页面背景色变化")
+        T.check(styles_dark["panelBg"] != styles_light["panelBg"], "暗色模式面板背景色变化")
+        T.check(styles_dark["cellBg"] != styles_light["cellBg"], "暗色模式假名格背景色变化")
+        T.check(rgb_luminance(styles_dark["bodyBg"]) < 60, "暗色模式页面背景为深色")
+        T.check(rgb_luminance(styles_dark["bodyColor"]) > 180, "暗色模式正文文字为浅色")
+        T.check(rgb_luminance(styles_dark["panelBg"]) < 70, "暗色模式面板背景为深色")
+        T.check(rgb_luminance(styles_dark["panelColor"]) > 180, "暗色模式面板文字为浅色")
+        T.check(rgb_luminance(styles_dark["cellBg"]) < 80, "暗色模式假名格背景为深色")
+        T.check(rgb_luminance(styles_dark["cellColor"]) > 180, "暗色模式假名格文字为浅色")
+        T.check(canvas_signature(page) != sig_light, "暗色模式描红画布随主题重绘")
+
+        page.click("#theme-toggle")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme-mode')"), "system", "第三次切换回到跟随系统")
+        T.eq(page.locator("#theme-toggle-label").inner_text(), "跟随系统", "回到跟随系统后按钮文案正确")
+        T.eq(page.locator("#theme-toggle-icon").inner_text(), "◐", "回到跟随系统后按钮图标正确")
+        T.eq(get_store(page)["prefs"]["theme"], "system", "跟随系统写入本地存储")
+        T.eq(
+            page.evaluate("document.documentElement.getAttribute('data-theme')"),
+            page.evaluate("() => window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'"),
+            "跟随系统模式按当前系统偏好解析",
+        )
+
+        page.emulate_media(color_scheme="dark")
+        page.wait_for_function("() => document.documentElement.getAttribute('data-theme') === 'dark'")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme')"), "dark", "跟随系统时系统切暗色自动变暗")
+        T.eq(page.locator("#theme-toggle").get_attribute("data-theme-resolved"), "dark", "主题按钮解析状态更新为 dark")
+        page.emulate_media(color_scheme="light")
+        page.wait_for_function("() => document.documentElement.getAttribute('data-theme') === 'light'")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme')"), "light", "跟随系统时系统切浅色自动变浅")
+
+        page.click("#theme-toggle")
+        page.click("#theme-toggle")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme')"), "dark", "重新切换到深色模式")
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme')"), "dark", "刷新后保持深色主题")
+        T.eq(page.evaluate("document.documentElement.getAttribute('data-theme-mode')"), "dark", "刷新后保持深色主题模式")
+        T.eq(page.locator("#theme-toggle-label").inner_text(), "深色", "刷新后主题按钮文案保持深色")
+        T.eq(page.evaluate("() => window.KanaApp.getThemeMode()"), "dark", "刷新后 getThemeMode 为 dark")
+        T.eq(get_store(page)["prefs"]["theme"], "dark", "刷新后主题偏好持久化")
+
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_timeout(150)
+        assert_no_overflow(page, "390px 暗色首页")
+        page.screenshot(path=str(ARTIFACTS / "theme-dark-390.png"))
+        go_view(page, "progress")
+        assert_no_overflow(page, "390px 暗色学习记录")
+        T.eq(page.locator("#progress-goal .goal-card").count(), 1, "暗色学习记录显示每日目标卡片")
+        go_practice(page)
+        assert_no_overflow(page, "390px 暗色练习设置")
+        page.set_viewport_size({"width": 360, "height": 780})
+        page.wait_for_timeout(150)
+        assert_no_overflow(page, "360px 暗色练习设置")
+        go_view(page, "chart")
+        assert_no_overflow(page, "360px 暗色首页")
+        page.screenshot(path=str(ARTIFACTS / "theme-dark-360.png"))
+        go_view(page, "progress")
+        assert_no_overflow(page, "360px 暗色学习记录")
+        assert_clean(monitor, "主题切换与暗色模式")
+    finally:
+        context.close()
+
+
+def test_cloud_management(browser):
+    context, page, monitor = new_context(browser)
+    mock = {
+        "users": {},
+        "tokens": {},
+        "sync": {},
+        "scores": [],
+        "calls": [],
+        "fail": None,
+        "next_id": 0,
+        "seq": 0,
+        "options": 0,
+        "leaderboard": cloud_leaderboard_mock(),
+    }
+    context.route("**/api/**", cloud_make_handler(mock))
+    try:
+        seed_store = json.loads(json.dumps(CLOUD_RESET_STORE, ensure_ascii=False))
+        seed_store["goal"] = {"dailyTarget": 30, "days": {}, "stamps": 0}
+        seed_store["srs"] = {
+            "h:あ": {"stage": 1, "interval": 3, "due": 4102444800000, "last": 4102344800000, "lapses": 2}
+        }
+        page.evaluate("(s) => localStorage.setItem('kanacho:v1', JSON.stringify(s))", seed_store)
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        T.eq(page.locator("#home-goal [data-goal-target-label]").inner_text(), "30", "预置本地每日目标 30 题")
+        T.eq(page.locator("#home-goal [data-srs-count]").inner_text(), "0", "未到期的 SRS 不计入今日复习")
+
+        go_view(page, "progress")
+        T.eq(page.locator("#cloud-change-password-form").is_visible(), False, "未登录不显示修改密码表单")
+        T.eq(page.locator("#cloud-delete-account").is_visible(), False, "未登录不显示注销账号按钮")
+        page.fill("#cloud-username", "管理用户")
+        page.fill("#cloud-password", "secret123")
+        page.click("#cloud-register")
+        page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "注册成功")
+        mock["tokens"]["tok-other"] = "管理用户"
+        mock["scores"].append(
+            {"username": "管理用户", "mode": "kana2romaji", "timeMs": 5000, "accuracy": 100, "detail": "旧成绩"}
+        )
+        T.eq(page.locator("#cloud-change-password-form").is_visible(), True, "登录后显示修改密码表单")
+        T.eq(page.locator("#cloud-old-password").is_visible(), True, "登录后显示当前密码输入框")
+        T.eq(page.locator("#cloud-new-password").is_visible(), True, "登录后显示新密码输入框")
+        T.eq(page.locator("#cloud-change-password").is_visible(), True, "登录后显示修改密码按钮")
+        T.eq(page.locator("#cloud-delete-account").is_visible(), True, "登录后显示注销账号按钮")
+        manage_text = page.locator("#cloud-account").inner_text()
+        T.check("修改密码" in manage_text and "注销账号" in manage_text, "云端账号区包含修改密码与注销账号入口")
+
+        def change_calls():
+            return [c for c in mock["calls"] if c["path"] == "/api/auth/change-password"]
+
+        page.click("#cloud-change-password")
+        wait_cloud_message(page, "请输入当前密码和新密码。")
+        T.eq(len(change_calls()), 0, "空密码不发起修改密码请求")
+        T.check("is-error" in page.locator("#cloud-message").get_attribute("class"), "空密码提示为错误样式")
+        page.fill("#cloud-old-password", "secret123")
+        page.fill("#cloud-new-password", "12345")
+        page.click("#cloud-change-password")
+        wait_cloud_message(page, "新密码至少需要 6 位。")
+        T.eq(len(change_calls()), 0, "过短新密码不发起修改密码请求")
+        page.fill("#cloud-new-password", "secret123")
+        page.click("#cloud-change-password")
+        wait_cloud_message(page, "新密码不能与当前密码相同。")
+        T.eq(len(change_calls()), 0, "新旧密码相同不发起修改密码请求")
+
+        page.fill("#cloud-old-password", "wrongpass")
+        page.fill("#cloud-new-password", "newsecret")
+        page.click("#cloud-change-password")
+        wait_cloud_message(page, "修改密码失败：当前密码不正确。")
+        calls = change_calls()
+        T.eq(len(calls), 1, "错误旧密码发起一次修改密码请求")
+        T.eq(calls[0]["body"], {"oldPassword": "wrongpass", "newPassword": "newsecret"}, "修改密码请求体字段正确")
+        T.check(calls[0]["auth"].startswith("Bearer "), "修改密码请求携带 Bearer token")
+        T.eq(mock["users"]["管理用户"], "secret123", "旧密码错误时 Mock 密码不变")
+        T.eq(cloud_state(page)["loggedIn"], True, "修改密码失败保持登录")
+        T.eq(cloud_state(page)["busy"], False, "修改密码失败后忙碌状态复位")
+        T.eq(page.locator("#cloud-change-password").is_disabled(), False, "修改密码失败后按钮恢复可用")
+        T.check("is-error" in page.locator("#cloud-message").get_attribute("class"), "修改密码失败提示为错误样式")
+
+        page.fill("#cloud-old-password", "secret123")
+        page.fill("#cloud-new-password", "newsecret")
+        page.click("#cloud-change-password")
+        wait_cloud_message(page, "密码已修改，其他设备已退出登录。")
+        calls = change_calls()
+        T.eq(len(calls), 2, "修改密码成功再发起一次请求")
+        T.eq(calls[-1]["body"], {"oldPassword": "secret123", "newPassword": "newsecret"}, "成功修改密码请求体正确")
+        T.eq(mock["users"]["管理用户"], "newsecret", "Mock 密码更新为新密码")
+        T.check("tok-other" not in mock["tokens"], "修改密码后同一用户其他会话失效")
+        cloud_saved = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.eq(mock["tokens"].get(cloud_saved["token"]), "管理用户", "修改密码后当前会话保持有效")
+        T.eq(page.locator("#cloud-old-password").input_value(), "", "修改密码成功后清空当前密码输入")
+        T.eq(page.locator("#cloud-new-password").input_value(), "", "修改密码成功后清空新密码输入")
+        T.eq(cloud_state(page)["loggedIn"], True, "修改密码成功后保持登录")
+        T.eq(cloud_state(page)["busy"], False, "修改密码成功后忙碌状态复位")
+        T.check("is-ok" in page.locator("#cloud-message").get_attribute("class"), "修改密码成功提示为成功样式")
+
+        page.click("#cloud-upload")
+        wait_cloud_message(page, "进度已上传到云端")
+        put_calls = [c for c in mock["calls"] if c["path"] == "/api/sync" and c["method"] == "PUT"]
+        T.eq(len(put_calls), 1, "首次上传发起一次 PUT /api/sync")
+        body1 = put_calls[0]["body"]
+        T.eq(body1.get("baseVersion"), 0, "首次上传携带 baseVersion=0")
+        T.check("baseUpdatedAt" not in body1, "首次上传不携带 baseUpdatedAt")
+        T.eq(body1["data"]["goal"]["dailyTarget"], 30, "云快照包含本地每日目标")
+        T.eq(body1["data"]["srs"]["h:あ"]["stage"], 1, "云快照包含本地 SRS 阶段")
+        T.eq(body1["data"]["srs"]["h:あ"]["interval"], 3, "云快照包含本地 SRS 间隔")
+        state1 = cloud_state(page)
+        T.eq(state1["syncVersion"], 1, "首次上传后同步版本为 1")
+        T.check(bool(state1["lastSyncAt"]), "首次上传后记录最近同步时间")
+        saved_cloud = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.eq(saved_cloud["syncVersion"], 1, "同步版本写入本地存储")
+        T.eq(saved_cloud["lastSyncAt"], state1["lastSyncAt"], "最近同步时间写入本地存储")
+        T.eq(mock["sync_version"]["管理用户"], 1, "Mock 云端版本递增到 1")
+
+        old_sync_version = state1["syncVersion"]
+        old_sync_at = state1["lastSyncAt"]
+        mock["sync_version"]["管理用户"] = 2
+        mock["sync_updated"]["管理用户"] = "2026-12-16T12:00:00Z"
+        mock["sync"]["管理用户"] = {
+            "stats": {"total": 999, "correct": 999, "bestStreak": 1, "sessions": 1, "byMode": {}},
+            "prefs": {},
+            "marker": "other-device",
+        }
+
+        cancel_dialogs = []
+        def cancel_conflict_dialog(dialog):
+            cancel_dialogs.append(dialog.message)
+            dialog.dismiss()
+
+        page.once("dialog", cancel_conflict_dialog)
+        page.click("#cloud-upload")
+        wait_cloud_message(page, "已取消上传")
+        T.eq(len(cancel_dialogs), 1, "版本冲突取消覆盖弹窗一次")
+        T.check("云端进度已在其他设备更新" in cancel_dialogs[0], "冲突弹窗说明云端已被其他设备更新")
+        T.check("确定仍要用本机进度覆盖云端吗" in cancel_dialogs[0], "冲突弹窗询问是否强制覆盖")
+        T.eq(mock["sync"]["管理用户"].get("marker"), "other-device", "取消冲突覆盖后云端数据保持不变")
+        T.eq(mock["sync_version"]["管理用户"], 2, "取消冲突覆盖后云端版本不变")
+        state_cancel = cloud_state(page)
+        T.eq(state_cancel["syncVersion"], old_sync_version, "取消冲突覆盖后本地同步版本不变")
+        T.eq(state_cancel["lastSyncAt"], old_sync_at, "取消冲突覆盖后本地同步时间不变")
+        T.eq(state_cancel["loggedIn"], True, "取消冲突覆盖后保持登录")
+        T.check("is-info" in page.locator("#cloud-message").get_attribute("class"), "取消覆盖提示为 info 样式")
+        put_calls = [c for c in mock["calls"] if c["path"] == "/api/sync" and c["method"] == "PUT"]
+        T.eq(len(put_calls), 2, "取消冲突覆盖不追加强制上传请求")
+        T.eq(put_calls[-1]["body"].get("baseVersion"), old_sync_version, "普通上传携带本地 baseVersion")
+        T.eq(put_calls[-1]["body"].get("baseUpdatedAt"), old_sync_at, "普通上传携带本地 baseUpdatedAt")
+
+        accept_dialogs = []
+        def accept_conflict_dialog(dialog):
+            accept_dialogs.append(dialog.message)
+            dialog.accept()
+
+        page.once("dialog", accept_conflict_dialog)
+        page.click("#cloud-upload")
+        wait_cloud_message(page, "进度已上传到云端")
+        T.eq(len(accept_dialogs), 1, "版本冲突确认覆盖弹窗一次")
+        T.check("确定仍要用本机进度覆盖云端吗" in accept_dialogs[0], "确认覆盖弹窗包含提示")
+        put_calls = [c for c in mock["calls"] if c["path"] == "/api/sync" and c["method"] == "PUT"]
+        T.eq(len(put_calls), 4, "确认覆盖后追加第二次强制上传")
+        conflict_put = put_calls[2]
+        force_put = put_calls[3]
+        T.eq(conflict_put["body"].get("baseVersion"), old_sync_version, "冲突请求携带旧 baseVersion")
+        T.check("baseVersion" not in force_put["body"], "强制覆盖请求不携带 baseVersion")
+        T.check("baseUpdatedAt" not in force_put["body"], "强制覆盖请求不携带 baseUpdatedAt")
+        T.eq(force_put["body"]["data"]["stats"]["total"], 12, "强制覆盖上传本机当前进度")
+        T.eq(mock["sync"]["管理用户"]["stats"]["total"], 12, "确认覆盖后云端写入本机进度")
+        T.eq(mock["sync_version"]["管理用户"], 3, "确认覆盖后云端版本递增到 3")
+        state_force = cloud_state(page)
+        T.eq(state_force["syncVersion"], 3, "确认覆盖后本地同步版本更新为 3")
+        T.eq(state_force["lastSyncAt"], mock["sync_updated"]["管理用户"], "确认覆盖后最近同步时间更新")
+        T.eq(
+            json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))["syncVersion"],
+            3,
+            "强制覆盖后同步版本写入本地存储",
+        )
+
+        delete_state = {"dialogs": [], "mode": "cancel", "cycle": 0}
+
+        def delete_dialog_handler(dialog):
+            delete_state["dialogs"].append(dialog.message)
+            delete_state["cycle"] += 1
+            mode = delete_state["mode"]
+            if mode == "cancel":
+                dialog.dismiss()
+            elif mode == "second_cancel":
+                if delete_state["cycle"] == 1:
+                    dialog.accept()
+                else:
+                    dialog.dismiss()
+            else:
+                dialog.accept()
+
+        page.on("dialog", delete_dialog_handler)
+        delete_state["dialogs"].clear()
+        delete_state["cycle"] = 0
+        delete_state["mode"] = "cancel"
+        page.click("#cloud-delete-account")
+        wait_cloud_message(page, "已取消注销账号。")
+        T.eq(len(delete_state["dialogs"]), 1, "注销账号第一次确认弹窗")
+        T.check("确定要注销账号「管理用户」吗" in delete_state["dialogs"][0], "第一次确认文案包含用户名与后果")
+        T.eq(len([c for c in mock["calls"] if c["path"] == "/api/account"]), 0, "第一次取消注销不发送请求")
+        T.eq(cloud_state(page)["loggedIn"], True, "第一次取消注销保持登录")
+        T.check("管理用户" in mock["users"], "第一次取消注销保留账号")
+        T.check("is-info" in page.locator("#cloud-message").get_attribute("class"), "取消注销提示为 info 样式")
+
+        delete_state["dialogs"].clear()
+        delete_state["cycle"] = 0
+        delete_state["mode"] = "second_cancel"
+        page.click("#cloud-delete-account")
+        wait_cloud_message(page, "已取消注销账号。")
+        T.eq(len(delete_state["dialogs"]), 2, "注销账号二次确认触发两次弹窗")
+        T.check("再次确认" in delete_state["dialogs"][1] and "永久删除" in delete_state["dialogs"][1], "第二次确认文案说明永久删除")
+        T.eq(len([c for c in mock["calls"] if c["path"] == "/api/account"]), 0, "第二次取消注销不发送请求")
+        T.eq(cloud_state(page)["loggedIn"], True, "第二次取消注销保持登录")
+        T.check("管理用户" in mock["users"], "第二次取消注销保留账号")
+        T.check("管理用户" in mock["sync"], "第二次取消注销保留云端同步数据")
+
+        delete_state["dialogs"].clear()
+        delete_state["cycle"] = 0
+        delete_state["mode"] = "accept"
+        page.click("#cloud-delete-account")
+        wait_cloud_message(page, "账号已注销，本地学习进度仍保留在本机。")
+        T.eq(len(delete_state["dialogs"]), 2, "确认注销弹出两次确认")
+        delete_calls = [c for c in mock["calls"] if c["path"] == "/api/account"]
+        T.eq(len(delete_calls), 1, "确认注销发送一次 DELETE /api/account")
+        T.eq(delete_calls[0]["method"], "DELETE", "注销账号使用 DELETE 方法")
+        T.check(delete_calls[0]["auth"].startswith("Bearer "), "注销账号请求携带 Bearer token")
+        T.check("管理用户" not in mock["users"], "Mock 删除用户账号")
+        T.eq([u for u in mock["tokens"].values() if u == "管理用户"], [], "Mock 注销该用户全部会话")
+        T.check("管理用户" not in mock["sync"], "Mock 删除云端同步数据")
+        T.eq([s for s in mock["scores"] if s.get("username") == "管理用户"], [], "Mock 删除用户成绩数据")
+        state_deleted = cloud_state(page)
+        T.eq(state_deleted["loggedIn"], False, "注销后退出登录")
+        T.eq(state_deleted["username"], "", "注销后清空用户名")
+        T.eq(state_deleted["syncVersion"], 0, "注销后同步版本归零")
+        T.eq(page.locator("#cloud-status").get_attribute("data-state"), "logged-out", "注销后云端状态回到未登录")
+        T.eq(page.locator("#cloud-status").inner_text(), "未登录 · 本地模式", "注销后云端状态文案正确")
+        T.eq(page.locator("#cloud-auth-box").is_visible(), True, "注销后重新显示登录表单")
+        T.eq(page.locator("#cloud-account-box").is_hidden(), True, "注销后隐藏账号操作区")
+        after_delete_cloud = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.eq(after_delete_cloud["token"], "", "注销后清除本地 token")
+        T.eq(after_delete_cloud["user"], None, "注销后清除本地用户信息")
+        T.eq(after_delete_cloud["syncVersion"], 0, "注销后清除本地同步版本")
+        T.eq(page.locator("#cloud-message").inner_text(), "账号已注销，本地学习进度仍保留在本机。", "注销成功提示正确")
+        T.check("is-ok" in page.locator("#cloud-message").get_attribute("class"), "注销成功提示为成功样式")
+        local_store = get_store(page)
+        T.eq(local_store["stats"]["total"], 12, "注销账号保留本地学习进度")
+        T.eq(local_store["goal"]["dailyTarget"], 30, "注销账号保留本地每日目标")
+        T.eq(local_store["srs"]["h:あ"]["stage"], 1, "注销账号保留本地 SRS 记录")
+        T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "12", "注销后记录页仍显示本地进度")
+        assert_cloud_clean(monitor, "云端账号管理、同步冲突与注销")
     finally:
         context.close()
 
@@ -7188,6 +8067,10 @@ def main():
                 ("AI 助教 · Gemini Live 面板与字幕", test_live_ui),
                 ("AI 助教 · 移动端框选上下文", test_tutor_page_context_mobile),
                 ("云端账号与全站排行榜（模拟 API）", test_cloud_account),
+                ("每日目标与连续打卡 / SRS", test_goal_srs),
+                ("假名手写描红", test_trace_board),
+                ("主题切换与暗色模式", test_theme),
+                ("云端账号管理、同步冲突与注销", test_cloud_management),
                 ("移动端云端界面", test_cloud_mobile),
                 ("移动端响应式", test_mobile),
                 ("file:// 打开", test_file_protocol),

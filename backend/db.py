@@ -64,6 +64,16 @@ def init_database(settings: Settings) -> None:
         with conn.cursor() as cur:
             for statement in schema_statements():
                 cur.execute(statement)
+            cur.execute(
+                "SELECT COUNT(*) AS n FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sync_data' "
+                "AND COLUMN_NAME = 'version'"
+            )
+            has_version = int((cur.fetchone() or {}).get("n") or 0) > 0
+            if not has_version:
+                cur.execute(
+                    "ALTER TABLE sync_data ADD COLUMN version INT UNSIGNED NOT NULL DEFAULT 1 AFTER payload_bytes"
+                )
         conn.commit()
     finally:
         conn.close()

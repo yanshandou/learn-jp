@@ -1,8 +1,8 @@
-"""かな帖 v1.2.0 云端后端（FastAPI + Uvicorn + PyMySQL）。
+"""かな帖 v1.3.0 云端后端（FastAPI + Uvicorn + PyMySQL）。
 
 提供：
-- 账号：注册 / 登录 / 登出 / 当前用户（PBKDF2 加盐哈希，会话存数据库）
-- 云同步：GET / PUT /api/sync（每用户 JSON 快照，带大小上限）
+- 账号：注册 / 登录 / 登出 / 当前用户 / 修改密码 / 注销账号（PBKDF2 加盐哈希，会话存数据库）
+- 云同步：GET / PUT /api/sync（每用户 JSON 快照，带大小上限与版本冲突检测）
 - 排行榜：POST /api/scores 提交成绩，GET /api/leaderboard 公开 Top 20（每用户取最好成绩）
 - AI 代理：POST /api/chat（复用原 server.py 协议，API Key 可走服务端环境变量）
 - 同进程托管静态站点（仅暴露 index.html、favicon.svg、css/、js/）
@@ -19,6 +19,8 @@ import logging
 import re
 import socket
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -50,7 +52,7 @@ from backend.security import (
     verify_password,
 )
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 MAX_CHAT_BODY = 1_000_000
 MAX_CHAT_MESSAGES = 40
 MAX_CHAT_MESSAGE_CHARS = 8_000
@@ -58,6 +60,7 @@ MAX_UPSTREAM_RESPONSE = 2_000_000
 MAX_UPSTREAM_ERROR_BODY = 65_536
 LEADERBOARD_LIMIT = 20
 MAX_SCORE_TIME_MS = 86_400_000
+MIN_SCORE_TIME_MS = 500
 ALLOWED_MODES = (
     "kana2romaji",
     "listening",
@@ -101,6 +104,11 @@ class ApiError(Exception):
 class CredentialsBody(BaseModel):
     username: str = ""
     password: str = ""
+
+
+class ChangePasswordBody(BaseModel):
+    oldPassword: str = ""
+    newPassword: str = ""
 
 
 class ScoreBody(BaseModel):
@@ -332,6 +340,68 @@ def current_user(request: Request) -> Dict[str, Any]:
     return {"user": _public_user(user)}
 
 
+def change_password(payload: ChangePasswordBody, request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    old_password = payload.oldPassword or ""
+    if not old_password:
+        raise ApiError(400, "请输入当前密码。", "invalid_input")
+    if len(old_password) > 256:
+        raise ApiError(400, "当前密码不正确。", "invalid_old_password")
+    try:
+        new_password = validate_password(payload.newPassword or "")
+    except ValueError as exc:
+        raise ApiError(400, str(exc), "invalid_input") from exc
+    if new_password == old_password:
+        raise ApiError(400, "新密码不能与当前密码相同。", "password_unchanged")
+
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT password_hash FROM users WHERE id = %s LIMIT 1", (user["id"],))
+            row = cur.fetchone()
+            if not row or not verify_password(old_password, row["password_hash"]):
+                conn.rollback()
+                raise ApiError(400, "当前密码不正确。", "invalid_old_password")
+            new_hash = hash_password(new_password)
+            cur.execute(
+                "UPDATE users SET password_hash = %s WHERE id = %s",
+                (new_hash, user["id"]),
+            )
+            cur.execute(
+                "DELETE FROM sessions WHERE user_id = %s AND id <> %s",
+                (user["id"], user["sessionId"]),
+            )
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True, "message": "密码已修改，其他设备已退出登录。"}
+
+
+def delete_account(request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM practice_records WHERE user_id = %s", (user["id"],))
+            cur.execute("DELETE FROM sync_data WHERE user_id = %s", (user["id"],))
+            cur.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
+            cur.execute("DELETE FROM users WHERE id = %s", (user["id"],))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------------------
 # 云同步
 # ---------------------------------------------------------------------------
@@ -344,7 +414,7 @@ def get_sync(request: Request) -> Dict[str, Any]:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT payload, payload_bytes, updated_at FROM sync_data WHERE user_id = %s LIMIT 1",
+                "SELECT payload, payload_bytes, version, updated_at FROM sync_data WHERE user_id = %s LIMIT 1",
                 (user["id"],),
             )
             row = cur.fetchone()
@@ -355,6 +425,7 @@ def get_sync(request: Request) -> Dict[str, Any]:
             "data": None,
             "updatedAt": None,
             "bytes": 0,
+            "version": 0,
             "maxBytes": settings.sync_max_bytes,
         }
     try:
@@ -365,28 +436,64 @@ def get_sync(request: Request) -> Dict[str, Any]:
         "data": data,
         "updatedAt": iso_utc(row["updated_at"]),
         "bytes": int(row["payload_bytes"] or 0),
+        "version": int(row["version"] or 0),
         "maxBytes": settings.sync_max_bytes,
     }
 
 
-def _save_sync(settings: Settings, user_id: int, encoded: str, byte_count: int) -> str:
+def _save_sync(
+    settings: Settings,
+    user_id: int,
+    encoded: str,
+    byte_count: int,
+    base_version: Optional[int] = None,
+    base_updated_at: Optional[str] = None,
+) -> Tuple[str, int]:
     now = utcnow()
     conn = db_connect(settings)
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO sync_data (user_id, payload, payload_bytes, updated_at) "
-                "VALUES (%s, %s, %s, %s) "
-                "ON DUPLICATE KEY UPDATE payload = %s, payload_bytes = %s, updated_at = %s",
-                (user_id, encoded, byte_count, now, encoded, byte_count, now),
+                "SELECT version, updated_at FROM sync_data WHERE user_id = %s FOR UPDATE",
+                (user_id,),
+            )
+            row = cur.fetchone()
+            current_version = int(row["version"] or 0) if row else 0
+            current_updated = iso_utc(row["updated_at"]) if row else None
+            if row and (
+                (base_version is not None and base_version != current_version)
+                or (base_updated_at is not None and base_updated_at != current_updated)
+            ):
+                conn.rollback()
+                raise ApiError(
+                    409,
+                    "云端进度已在其他设备更新，请先恢复云端进度，或确认覆盖后再上传。",
+                    "sync_conflict",
+                )
+            if not row and base_version is not None and base_version != 0:
+                conn.rollback()
+                raise ApiError(
+                    409,
+                    "云端还没有保存的进度，版本信息已过期，请刷新后重试。",
+                    "sync_conflict",
+                )
+            next_version = current_version + 1
+            cur.execute(
+                "INSERT INTO sync_data (user_id, payload, payload_bytes, version, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE payload = VALUES(payload), payload_bytes = VALUES(payload_bytes), "
+                "version = VALUES(version), updated_at = VALUES(updated_at)",
+                (user_id, encoded, byte_count, next_version, now),
             )
         conn.commit()
+    except ApiError:
+        raise
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
-    return iso_utc(now)
+    return iso_utc(now), next_version
 
 
 async def put_sync(request: Request) -> JSONResponse:
@@ -410,9 +517,23 @@ async def put_sync(request: Request) -> JSONResponse:
         raise ApiError(400, "请求不是合法的 JSON。", "invalid_json") from exc
     if not isinstance(payload, dict):
         raise ApiError(400, "同步数据格式不正确。", "invalid_sync")
-    data = payload["data"] if "data" in payload else payload
+    wrapped = "data" in payload
+    data = payload["data"] if wrapped else payload
     if not isinstance(data, dict):
         raise ApiError(400, "同步数据需为 JSON 对象。", "invalid_sync")
+    base_version: Optional[int] = None
+    base_updated_at: Optional[str] = None
+    if wrapped:
+        raw_version = payload.get("baseVersion")
+        if raw_version is not None:
+            if isinstance(raw_version, bool) or not isinstance(raw_version, int) or raw_version < 0:
+                raise ApiError(400, "版本号需为非负整数。", "invalid_sync")
+            base_version = raw_version
+        raw_updated = payload.get("baseUpdatedAt")
+        if raw_updated is not None:
+            if not isinstance(raw_updated, str) or len(raw_updated) > 64:
+                raise ApiError(400, "基准时间格式不正确。", "invalid_sync")
+            base_updated_at = raw_updated
     try:
         encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -421,12 +542,21 @@ async def put_sync(request: Request) -> JSONResponse:
     if byte_count > max_bytes:
         raise ApiError(413, "同步数据超过大小上限（%s）。" % limit_label, "sync_too_large")
 
-    updated_at = await run_in_threadpool(_save_sync, settings, user["id"], encoded, byte_count)
+    updated_at, version = await run_in_threadpool(
+        _save_sync,
+        settings,
+        user["id"],
+        encoded,
+        byte_count,
+        base_version,
+        base_updated_at,
+    )
     return JSONResponse(
         content={
             "ok": True,
             "updatedAt": updated_at,
             "bytes": byte_count,
+            "version": version,
             "maxBytes": max_bytes,
         }
     )
@@ -437,19 +567,46 @@ async def put_sync(request: Request) -> JSONResponse:
 # ---------------------------------------------------------------------------
 
 
+def _check_score_rate_limit(request: Request, user_id: int, settings: Settings) -> None:
+    now = time.monotonic()
+    window = max(1, int(settings.score_rate_window))
+    limit = max(1, int(settings.score_rate_limit))
+    key = str(user_id)
+    state = request.app.state
+    with state.score_rate_lock:
+        events = state.score_rate_events.get(key)
+        if events is None:
+            events = []
+            state.score_rate_events[key] = events
+        cutoff = now - window
+        while events and events[0] <= cutoff:
+            events.pop(0)
+        if len(events) >= limit:
+            retry_after = max(1, int(events[0] + window - now + 0.999))
+            raise ApiError(
+                429,
+                "成绩提交过于频繁，请 %d 秒后再试。" % retry_after,
+                "rate_limited",
+                {"Retry-After": str(retry_after)},
+            )
+        events.append(now)
+
+
 def submit_score(payload: ScoreBody, request: Request) -> JSONResponse:
     user = require_user(request)
     mode = (payload.mode or "").strip()
     if mode not in ALLOWED_MODE_SET:
         raise ApiError(400, "不支持的模式。", "invalid_mode")
+    if isinstance(payload.accuracy, bool) or payload.accuracy < 0 or payload.accuracy > 100:
+        raise ApiError(400, "正确率需为 0 到 100 之间的整数。", "invalid_accuracy")
     if (
         isinstance(payload.timeMs, bool)
         or payload.timeMs < 1
         or payload.timeMs > MAX_SCORE_TIME_MS
     ):
         raise ApiError(400, "用时需为 1 到 86400000 之间的整数（毫秒）。", "invalid_time")
-    if isinstance(payload.accuracy, bool) or payload.accuracy < 0 or payload.accuracy > 100:
-        raise ApiError(400, "正确率需为 0 到 100 之间的整数。", "invalid_accuracy")
+    if payload.timeMs < MIN_SCORE_TIME_MS:
+        raise ApiError(400, "用时过短，成绩看起来不正常，请完整完成一轮后再提交。", "invalid_time")
     detail = (payload.detail or "").strip()
     if len(detail) > 160:
         detail = detail[:160]
@@ -457,6 +614,7 @@ def submit_score(payload: ScoreBody, request: Request) -> JSONResponse:
         detail = detail.replace("\x00", "")
 
     settings = _settings(request)
+    _check_score_rate_limit(request, user["id"], settings)
     now = utcnow()
     conn = db_connect(settings)
     try:
@@ -562,7 +720,7 @@ def _perform_upstream_request(
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "User-Agent": "kanacho-local-proxy/1.2",
+        "User-Agent": "kanacho-local-proxy/1.3",
     }
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -715,6 +873,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         redoc_url=None,
     )
     app.state.settings = settings
+    app.state.score_rate_lock = threading.Lock()
+    app.state.score_rate_events = {}
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next: Any) -> Response:
@@ -801,6 +961,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.get("/api/auth/me")
     def me_endpoint(request: Request) -> Dict[str, Any]:
         return current_user(request)
+
+    @app.post("/api/auth/change-password")
+    def change_password_endpoint(payload: ChangePasswordBody, request: Request) -> Dict[str, Any]:
+        return change_password(payload, request)
+
+    @app.delete("/api/account")
+    def delete_account_endpoint(request: Request) -> Dict[str, Any]:
+        return delete_account(request)
 
     @app.get("/api/sync")
     def sync_get_endpoint(request: Request) -> Dict[str, Any]:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""かな帖 v1.2.0 后端 API 测试（FastAPI TestClient + 真实 MariaDB/MySQL）。
+"""かな帖 v1.3.0 后端 API 测试（FastAPI TestClient + 真实 MariaDB/MySQL）。
 
 默认使用独立的测试数据库（kanacho_test），不会改动正式库数据。
 数据库连接沿用环境变量 / .env：
@@ -159,6 +159,52 @@ def test_schema_and_static(client, settings):
     init_database(settings)
     init_database(settings)
     T.check(True, "初始化脚本可重复执行不报错")
+
+    clean_db(settings)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SHOW COLUMNS FROM sync_data LIKE 'version'")
+            has_col = cur.fetchone() is not None
+            cur.execute("ALTER TABLE sync_data DROP COLUMN version")
+            cur.execute("SHOW COLUMNS FROM sync_data LIKE 'version'")
+            dropped = cur.fetchone() is None
+            cur.execute(
+                "INSERT INTO users (username, password_hash) VALUES (%s, %s)",
+                ("迁移测试", "legacy-hash"),
+            )
+            mig_user_id = int(cur.lastrowid)
+            cur.execute(
+                "INSERT INTO sync_data (user_id, payload, payload_bytes, updated_at) "
+                "VALUES (%s, %s, %s, UTC_TIMESTAMP())",
+                (mig_user_id, '{"migrate":true}', 16),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    T.check(has_col and dropped, "模拟旧版 sync_data 表缺少 version 列")
+    init_database(settings)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SHOW COLUMNS FROM sync_data LIKE 'version'")
+            version_col = cur.fetchone()
+            cur.execute("SELECT version, payload FROM sync_data WHERE user_id = %s", (mig_user_id,))
+            mig_row = cur.fetchone()
+    finally:
+        conn.close()
+    T.check(
+        version_col is not None
+        and "int" in str(version_col.get("Type", "")).lower()
+        and "unsigned" in str(version_col.get("Type", "")).lower(),
+        "init_database 自动为旧表补齐 version 无符号整数列",
+    )
+    T.eq(str(version_col.get("Default")) if version_col else "", "1", "version 列默认值为 1")
+    T.check(
+        mig_row is not None and int(mig_row["version"]) == 1 and mig_row["payload"] == '{"migrate":true}',
+        "旧同步记录保留并回填 version=1",
+    )
+    clean_db(settings)
     statements = schema_statements()
     T.check(len(statements) >= 4, "schema.sql 拆分出建表语句")
     schema_text = (ROOT / "backend" / "schema.sql").read_text(encoding="utf-8")
@@ -200,7 +246,7 @@ def test_schema_and_static(client, settings):
 
     res = client.get("/api/health")
     T.eq(res.status_code, 200, "健康检查返回 200")
-    T.eq(res.json(), {"ok": True, "version": "1.2.0", "database": "ok"}, "健康检查 JSON 正确")
+    T.eq(res.json(), {"ok": True, "version": "1.3.0", "database": "ok"}, "健康检查 JSON 正确")
     T.eq(res.headers.get("cache-control"), "no-store", "API 响应禁止缓存")
     T.eq(res.headers.get("x-content-type-options"), "nosniff", "API 响应带 nosniff")
 
@@ -389,6 +435,124 @@ def test_auth(client, settings):
     return {"uid": uid, "token": token_reg, "username": "测试用户_01", "alice_id": alice_id, "token_alice": token_alice}
 
 
+def test_account_management(client, settings):
+    print("\n== 修改密码 / 注销账号 ==")
+    res = client.post("/api/auth/change-password", json={"oldPassword": "oldpass123", "newPassword": "newpass123"})
+    check_error(res, 401, "unauthorized", "未登录修改密码")
+    res = client.delete("/api/account")
+    check_error(res, 401, "unauthorized", "未登录注销账号")
+
+    res = client.post("/api/auth/register", json={"username": "pwduser", "password": "oldpass123"})
+    T.eq(res.status_code, 201, "注册修改密码测试用户")
+    pwd_uid = res.json()["user"]["id"]
+    token_a = res.json()["token"]
+    res = client.post("/api/auth/login", json={"username": "pwduser", "password": "oldpass123"})
+    T.eq(res.status_code, 200, "同一用户第二次登录")
+    token_b = res.json()["token"]
+
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT password_hash FROM users WHERE id = %s", (pwd_uid,))
+            old_hash = cur.fetchone()["password_hash"]
+    finally:
+        conn.close()
+
+    for payload, code, label in [
+        ({"oldPassword": "", "newPassword": "newpass123"}, 400, "缺少当前密码"),
+        ({"oldPassword": "oldpass123", "newPassword": "12345"}, 400, "新密码过短"),
+        ({"oldPassword": "oldpass123", "newPassword": "x" * 129}, 400, "新密码过长"),
+        ({"oldPassword": "oldpass123", "newPassword": "oldpass123"}, 400, "新密码与原密码相同"),
+        ({"oldPassword": "wrongpass123", "newPassword": "newpass123"}, 400, "当前密码错误"),
+        ({"newPassword": "newpass123"}, 400, "缺少旧密码字段"),
+        ({"oldPassword": "oldpass123"}, 400, "缺少新密码字段"),
+    ]:
+        res = client.post("/api/auth/change-password", headers=bearer(token_a), json=payload)
+        message = check_error(res, code, None, "修改密码校验：" + label)
+        T.check(has_cjk(message), "修改密码校验中文提示：" + label)
+    res = client.get("/api/auth/me", headers=bearer(token_b))
+    T.eq(res.status_code, 200, "校验失败不会使其他会话失效")
+
+    res = client.post(
+        "/api/auth/change-password",
+        headers=bearer(token_a),
+        json={"oldPassword": "oldpass123", "newPassword": "newpass123"},
+    )
+    T.eq(res.status_code, 200, "修改密码成功返回 200")
+    changed = res.json()
+    T.eq(changed.get("ok"), True, "修改密码响应 ok")
+    T.check(has_cjk(changed.get("message")), "修改密码返回中文提示")
+    T.check("newpass123" not in res.text and "oldpass123" not in res.text, "修改密码响应不泄露密码")
+
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT password_hash FROM users WHERE id = %s", (pwd_uid,))
+            new_hash = cur.fetchone()["password_hash"]
+            cur.execute("SELECT COUNT(*) AS n FROM sessions WHERE user_id = %s", (pwd_uid,))
+            session_count = int(cur.fetchone()["n"])
+    finally:
+        conn.close()
+    T.check(new_hash != old_hash and new_hash.startswith("pbkdf2_sha256$"), "修改密码写入新的加盐哈希")
+    T.check("newpass123" not in new_hash, "数据库不保存新密码明文")
+    T.eq(session_count, 1, "修改密码后仅保留当前会话")
+
+    res = client.get("/api/auth/me", headers=bearer(token_a))
+    T.eq(res.status_code, 200, "修改密码的当前会话保持有效")
+    res = client.get("/api/auth/me", headers=bearer(token_b))
+    check_error(res, 401, "unauthorized", "其他设备会话已退出")
+    res = client.post("/api/auth/login", json={"username": "pwduser", "password": "oldpass123"})
+    check_error(res, 401, "invalid_credentials", "旧密码不能再登录")
+    res = client.post("/api/auth/login", json={"username": "pwduser", "password": "newpass123"})
+    T.eq(res.status_code, 200, "新密码可以登录")
+    token_new = res.json()["token"]
+
+    res = client.post("/api/auth/register", json={"username": "deluser", "password": "secret123"})
+    T.eq(res.status_code, 201, "注册待注销测试用户")
+    del_uid = res.json()["user"]["id"]
+    del_token_a = res.json()["token"]
+    res = client.post("/api/auth/login", json={"username": "deluser", "password": "secret123"})
+    T.eq(res.status_code, 200, "待注销用户第二次登录")
+    del_token_b = res.json()["token"]
+    res = client.put("/api/sync", headers=bearer(del_token_a), json={"data": {"progress": {"total": 1}}})
+    T.eq(res.status_code, 200, "待注销用户写入同步数据")
+    res = client.post(
+        "/api/scores",
+        headers=bearer(del_token_a),
+        json={"mode": "kana2romaji", "timeMs": 3000, "accuracy": 100, "detail": "delete-me"},
+    )
+    T.eq(res.status_code, 201, "待注销用户写入成绩")
+
+    res = client.delete("/api/account", headers=bearer(del_token_a))
+    T.eq(res.status_code, 200, "注销账号成功返回 200")
+    T.eq(res.json(), {"ok": True}, "注销账号响应体正确")
+    for label, tok in [("当前会话", del_token_a), ("其他会话", del_token_b)]:
+        res = client.get("/api/auth/me", headers=bearer(tok))
+        check_error(res, 401, "unauthorized", "注销后%s失效" % label)
+    res = client.get("/api/sync", headers=bearer(del_token_a))
+    check_error(res, 401, "unauthorized", "注销后无法访问同步数据")
+    res = client.post("/api/auth/login", json={"username": "deluser", "password": "secret123"})
+    check_error(res, 401, "invalid_credentials", "注销后账号无法登录")
+    res = client.delete("/api/account", headers=bearer(del_token_a))
+    check_error(res, 401, "unauthorized", "注销后重复注销被拒绝")
+
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            counts = {}
+            for table in ("users", "sessions", "sync_data", "practice_records"):
+                col = "id" if table == "users" else "user_id"
+                cur.execute("SELECT COUNT(*) AS n FROM `%s` WHERE `%s` = %%s" % (table, col), (del_uid,))
+                counts[table] = int(cur.fetchone()["n"])
+    finally:
+        conn.close()
+    T.eq(counts, {"users": 0, "sessions": 0, "sync_data": 0, "practice_records": 0}, "注销后清除用户及全部关联数据")
+    res = client.get("/api/auth/me", headers=bearer(token_a))
+    T.eq(res.status_code, 200, "注销账号不影响其他用户")
+    res = client.get("/api/auth/me", headers=bearer(token_new))
+    T.eq(res.status_code, 200, "已改密用户的其他会话不受注销操作影响")
+
+
 def test_sync(client, settings, alice_token):
     print("\n== 云同步 ==")
     res = client.post("/api/auth/login", json={"username": "测试用户_01", "password": "secret123"})
@@ -407,6 +571,7 @@ def test_sync(client, settings, alice_token):
     T.eq(body["data"], None, "首次同步数据为空")
     T.eq(body["bytes"], 0, "首次同步字节数为 0")
     T.eq(body["updatedAt"], None, "首次同步无更新时间")
+    T.eq(body["version"], 0, "首次同步版本号为 0")
     T.eq(body["maxBytes"], settings.sync_max_bytes, "返回同步大小上限")
 
     payload = {
@@ -424,6 +589,7 @@ def test_sync(client, settings, alice_token):
     T.eq(put_body["bytes"], expected_bytes, "上传返回 UTF-8 字节数正确")
     T.check(re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", put_body.get("updatedAt", "")), "上传返回 ISO 时间")
     T.eq(put_body["maxBytes"], settings.sync_max_bytes, "上传响应含上限")
+    T.eq(put_body["version"], 1, "首次上传版本号递增为 1")
 
     res = client.get("/api/sync", headers=bearer(token))
     T.eq(res.status_code, 200, "上传后读取成功")
@@ -431,16 +597,33 @@ def test_sync(client, settings, alice_token):
     T.eq(got["data"], payload, "同步数据往返完全一致（含中文/日文/emoji/浮点/布尔）")
     T.eq(got["bytes"], expected_bytes, "读取字节数与写入一致")
     T.eq(got["updatedAt"], put_body["updatedAt"], "读取更新时间与写入一致")
+    T.eq(got["version"], 1, "读取版本号与写入一致")
 
     direct = {"progress": {"kana2romaji": {"best": 999}}, "version": 2}
     res = client.put("/api/sync", headers=bearer(token), json=direct)
     T.eq(res.status_code, 200, "PUT 直接传进度对象兼容成功")
+    T.eq(res.json()["version"], 2, "旧格式上传同样递增版本号")
     res = client.get("/api/sync", headers=bearer(token))
     T.eq(res.json()["data"], direct, "直接传对象原样保存并可读取")
+    T.eq(res.json()["version"], 2, "直接传对象后读取版本号为 2")
 
     res = client.get("/api/sync", headers=bearer(alice_token))
     T.eq(res.status_code, 200, "其他用户读取同步数据成功")
     T.eq(res.json()["data"], None, "用户间同步数据互相隔离")
+    T.eq(res.json()["version"], 0, "其他用户同步版本号独立为 0")
+    res = client.put(
+        "/api/sync",
+        headers=bearer(alice_token),
+        json={"data": {"alice": 1}, "baseVersion": 5},
+    )
+    check_error(res, 409, "sync_conflict", "无云端数据但基准版本过期")
+    res = client.put(
+        "/api/sync",
+        headers=bearer(alice_token),
+        json={"data": {"alice": 1}, "baseVersion": 0},
+    )
+    T.eq(res.status_code, 200, "基准版本 0 可创建首份云端数据")
+    T.eq(res.json()["version"], 1, "其他用户首份数据版本号为 1")
 
     res = client.put("/api/sync", headers=bearer(token), content=b"")
     check_error(res, 400, "empty_body", "空请求体上传")
@@ -452,6 +635,16 @@ def test_sync(client, settings, alice_token):
     check_error(res, 400, "invalid_sync", "data 非对象上传")
     res = client.put("/api/sync", headers=bearer(token), json={"data": [1, 2]})
     check_error(res, 400, "invalid_sync", "data 为数组上传")
+    for bad_payload, label in [
+        ({"data": {"a": 1}, "baseVersion": True}, "baseVersion 为布尔值"),
+        ({"data": {"a": 1}, "baseVersion": -1}, "baseVersion 为负数"),
+        ({"data": {"a": 1}, "baseVersion": "1"}, "baseVersion 为字符串"),
+        ({"data": {"a": 1}, "baseVersion": 1.5}, "baseVersion 为小数"),
+        ({"data": {"a": 1}, "baseUpdatedAt": 123}, "baseUpdatedAt 非字符串"),
+        ({"data": {"a": 1}, "baseUpdatedAt": "x" * 65}, "baseUpdatedAt 过长"),
+    ]:
+        res = client.put("/api/sync", headers=bearer(token), json=bad_payload)
+        check_error(res, 400, "invalid_sync", "同步版本字段校验：" + label)
     res = client.put(
         "/api/sync",
         headers={**bearer(token), "Content-Type": "application/json"},
@@ -470,6 +663,40 @@ def test_sync(client, settings, alice_token):
     check_error(res, 413, "sync_too_large", "远超上限的请求被提前拒绝")
     res = client.get("/api/sync", headers=bearer(token))
     T.eq(res.json()["data"], direct, "失败的上传不会破坏已有同步数据")
+    T.eq(res.json()["version"], 2, "失败的上传不会改变版本号")
+
+    res = client.put(
+        "/api/sync",
+        headers=bearer(token),
+        json={"data": {"stale": True}, "baseVersion": 1},
+    )
+    conflict_msg = check_error(res, 409, "sync_conflict", "旧版本号上传触发冲突")
+    T.check("其他设备" in conflict_msg, "版本冲突提示说明其他设备已更新")
+    res = client.put(
+        "/api/sync",
+        headers=bearer(token),
+        json={"data": {"stale": True}, "baseUpdatedAt": "2000-01-01T00:00:00Z"},
+    )
+    check_error(res, 409, "sync_conflict", "旧更新时间上传触发冲突")
+    after_conflict = client.get("/api/sync", headers=bearer(token)).json()
+    T.eq(after_conflict["data"], direct, "版本/时间冲突不会覆盖云端数据")
+    T.eq(after_conflict["version"], 2, "冲突请求不会改变版本号")
+
+    latest = {"progress": {"kana2romaji": {"best": 1000}}, "version": 3, "conflict": "resolved"}
+    res = client.put(
+        "/api/sync",
+        headers=bearer(token),
+        json={
+            "data": latest,
+            "baseVersion": after_conflict["version"],
+            "baseUpdatedAt": after_conflict["updatedAt"],
+        },
+    )
+    T.eq(res.status_code, 200, "携带最新版本与时间上传成功")
+    T.eq(res.json()["version"], 3, "确认版本一致后版本号递增为 3")
+    synced = client.get("/api/sync", headers=bearer(token)).json()
+    T.eq(synced["data"], latest, "版本匹配时新数据成功写入")
+    T.eq(synced["version"], 3, "读取到最新版本号 3")
 
     small = replace(settings, sync_max_bytes=1024)
     small_app = create_app(small)
@@ -479,6 +706,7 @@ def test_sync(client, settings, alice_token):
     res = small_client.put("/api/sync", headers=bearer(token), json={"data": {"a": "b" * 10}})
     T.eq(res.status_code, 200, "自定义上限内数据可上传")
     T.eq(res.json()["maxBytes"], 1024, "自定义上限在响应中返回")
+    T.eq(res.json()["version"], 4, "小上限实例继续递增共享版本号")
 
 
 def test_scores_and_leaderboard(client, settings, token):
@@ -644,6 +872,73 @@ def test_scores_and_leaderboard(client, settings, token):
         )
         T.eq(res.status_code, 201, "允许的模式可提交：%s" % mode)
     T.eq(len(ALLOWED_MODES), 13, "允许提交的模式共 13 个")
+
+    boundary_token = fresh_user("boundary")
+    res = client.post(
+        "/api/scores",
+        headers=bearer(boundary_token),
+        json={"mode": "kana2romaji", "timeMs": 499, "accuracy": 80},
+    )
+    short_msg = check_error(res, 400, "invalid_time", "过短用时被基本校验拒绝")
+    T.check("过短" in short_msg, "过短用时提示说明原因")
+    res = client.post(
+        "/api/scores",
+        headers=bearer(boundary_token),
+        json={"mode": "kana2romaji", "timeMs": 100, "accuracy": -1},
+    )
+    check_error(res, 400, "invalid_accuracy", "正确率校验优先于最短用时校验")
+    res = client.post(
+        "/api/scores",
+        headers=bearer(boundary_token),
+        json={"mode": "kana2romaji", "timeMs": 500, "accuracy": 80},
+    )
+    T.eq(res.status_code, 201, "用时 500ms 边界值可正常提交")
+
+    T.eq(
+        (settings.score_rate_limit, settings.score_rate_window),
+        (20, 60),
+        "成绩限频默认配置为 60 秒 20 次",
+    )
+    limited_settings = replace(settings, score_rate_limit=2, score_rate_window=1)
+    limited_app = create_app(limited_settings)
+    limited_client = TestClient(limited_app, raise_server_exceptions=False)
+    rl_token = fresh_user("ratelimit")
+    rl_other_token = fresh_user("ratelimit_other")
+    for index in range(2):
+        res = limited_client.post(
+            "/api/scores",
+            headers=bearer(rl_token),
+            json={"mode": "kana2romaji", "timeMs": 3000 + index, "accuracy": 90},
+        )
+        T.eq(res.status_code, 201, "限频窗口内第 %d 次提交成功" % (index + 1))
+    res = limited_client.post(
+        "/api/scores",
+        headers=bearer(rl_token),
+        json={"mode": "kana2romaji", "timeMs": 3100, "accuracy": 90},
+    )
+    limited_msg = check_error(res, 429, "rate_limited", "超出成绩限频返回 429")
+    T.check("频繁" in limited_msg, "限频提示说明提交过于频繁")
+    retry_after = res.headers.get("retry-after", "")
+    T.check(retry_after.isdigit() and int(retry_after) >= 1, "限频响应包含 Retry-After 秒数")
+    res = limited_client.post(
+        "/api/scores",
+        headers=bearer(rl_other_token),
+        json={"mode": "kana2romaji", "timeMs": 3200, "accuracy": 90},
+    )
+    T.eq(res.status_code, 201, "限频按用户隔离，不影响其他用户")
+    res = limited_client.post(
+        "/api/scores",
+        headers=bearer(rl_token),
+        json={"mode": "kana2romaji", "timeMs": 100, "accuracy": 90},
+    )
+    check_error(res, 400, "invalid_time", "限频状态下非法成绩仍先返回参数校验错误")
+    time.sleep(1.15)
+    res = limited_client.post(
+        "/api/scores",
+        headers=bearer(rl_token),
+        json={"mode": "kana2romaji", "timeMs": 3300, "accuracy": 90},
+    )
+    T.eq(res.status_code, 201, "限频时间窗口过后可继续提交")
 
 
 class MockAIHandler(BaseHTTPRequestHandler):
@@ -843,7 +1138,7 @@ def test_db_unavailable(settings):
 
 
 def main():
-    print("かな帖 v1.2.0 后端 API 测试（测试库：%s）" % os.environ["DB_NAME"])
+    print("かな帖 v1.3.0 后端 API 测试（测试库：%s）" % os.environ["DB_NAME"])
     settings = Settings.from_env()
     try:
         init_database(settings)
@@ -878,6 +1173,12 @@ def main():
             except Exception as exc:
                 traceback.print_exc()
                 T.check(False, "%s 执行异常：%s" % (name, exc))
+        try:
+            print("\n== 修改密码 / 注销账号 ==")
+            test_account_management(client, settings)
+        except Exception as exc:
+            traceback.print_exc()
+            T.check(False, "修改密码 / 注销账号 执行异常：%s" % exc)
         try:
             print("\n== 云同步 ==")
             test_sync(client, settings, auth_state["token_alice"])

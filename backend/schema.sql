@@ -1,4 +1,4 @@
--- かな帖 v1.2.0 数据库表结构（兼容 MySQL 5.7 / 8.0 与 MariaDB，utf8mb4）
+-- かな帖 v1.3.0 数据库表结构（兼容 MySQL 5.7 / 8.0 与 MariaDB，utf8mb4）
 -- 手动初始化示例：
 --   CREATE DATABASE kanacho CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 --   mysql -u kanacho -p kanacho < backend/schema.sql
@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS sync_data (
   user_id BIGINT UNSIGNED NOT NULL,
   payload LONGTEXT NOT NULL,
   payload_bytes INT UNSIGNED NOT NULL DEFAULT 0,
+  version INT UNSIGNED NOT NULL DEFAULT 1,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (user_id),
   CONSTRAINT fk_sync_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
