@@ -3428,6 +3428,305 @@ svg {
   border: 0;
 }
 
+/* ---- 页面上下文框选与高亮 ---- */
+
+.tutor-context-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 14px 4px;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+
+.tutor-ctx-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.tutor-ctx-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+
+.tutor-ctx-btn[aria-pressed="true"],
+.tutor-ctx-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+#tutor-auto-ctx-btn[aria-pressed="true"],
+#tutor-auto-ctx-btn.is-active {
+  border-color: var(--indigo);
+  background: var(--indigo);
+  color: #fff;
+}
+
+.tutor-ctx-status {
+  flex: 1 1 100%;
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tutor-ctx-status:empty {
+  display: none;
+}
+
+.tutor-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 14px 4px;
+  border-top: 1px dashed var(--line);
+  background: var(--card);
+  max-height: 104px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.tutor-refs[hidden] {
+  display: none;
+}
+
+.tutor-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 4px 3px 9px;
+  border: 1px solid rgba(201, 79, 61, 0.35);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.tutor-ref-text {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tutor-ref-remove {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--accent-dark);
+  font-size: 10px;
+  line-height: 1;
+  transition: background 0.16s ease;
+}
+
+.tutor-ref-remove:hover {
+  background: rgba(201, 79, 61, 0.18);
+}
+
+.tutor-ref-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tutor-panel.is-settings-open .tutor-context-bar,
+.tutor-panel.is-settings-open .tutor-refs,
+.tutor-panel.is-live-open .tutor-context-bar,
+.tutor-panel.is-live-open .tutor-refs {
+  display: none;
+}
+
+.tutor-ctx-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.tutor-ctx-box {
+  position: fixed;
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(201, 79, 61, 0.1);
+  box-shadow: 0 0 0 1px rgba(255, 253, 249, 0.65) inset;
+  pointer-events: none;
+}
+
+.tutor-ctx-box[hidden] {
+  display: none;
+}
+
+.tutor-ctx-box.is-auto {
+  border-style: dashed;
+  border-color: var(--indigo);
+  background: rgba(53, 86, 108, 0.09);
+}
+
+.tutor-ctx-box.is-selected {
+  border-color: var(--accent);
+  background: rgba(201, 79, 61, 0.12);
+}
+
+.tutor-ctx-box.is-hover {
+  border-color: var(--accent);
+  background: rgba(201, 79, 61, 0.07);
+  box-shadow: 0 0 0 1px rgba(255, 253, 249, 0.9), 0 0 0 4px rgba(201, 79, 61, 0.18);
+}
+
+.tutor-ctx-box.is-drag {
+  border-style: dashed;
+  border-color: var(--indigo);
+  background: rgba(53, 86, 108, 0.12);
+}
+
+.tutor-ctx-tag {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  margin-bottom: 4px;
+  display: inline-block;
+  max-width: 240px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--accent-dark);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tutor-ctx-box.is-auto .tutor-ctx-tag {
+  background: var(--indigo);
+}
+
+.tutor-ctx-box.is-hover .tutor-ctx-tag {
+  background: var(--accent);
+}
+
+.tutor-ctx-box.is-drag .tutor-ctx-tag {
+  background: var(--indigo);
+}
+
+.tutor-ctx-box.is-tag-below .tutor-ctx-tag {
+  bottom: auto;
+  top: 100%;
+  margin-bottom: 0;
+  margin-top: 4px;
+}
+
+.tutor-ctx-box.is-tag-right .tutor-ctx-tag {
+  left: auto;
+  right: -2px;
+}
+
+.tutor-pick-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  background: transparent;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tutor-pick-layer[hidden] {
+  display: none;
+}
+
+.tutor-pick-toolbar {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 160;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 20px);
+  padding: 8px 12px;
+  border-radius: 18px;
+  background: rgba(35, 42, 47, 0.94);
+  color: #fff;
+  box-shadow: var(--shadow-lift);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: auto;
+}
+
+.tutor-pick-toolbar[hidden] {
+  display: none;
+}
+
+.tutor-pick-title {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tutor-pick-hint {
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 11px;
+}
+
+.tutor-pick-cancel {
+  flex-shrink: 0;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+.tutor-pick-cancel:hover {
+  background: var(--accent-dark);
+}
+
+.tutor-pick-cancel:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+html.is-tutor-picking,
+html.is-tutor-picking body {
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html.is-tutor-picking body {
+  overscroll-behavior: none;
+}
+
 /* ---- 浏览器语音与 Live 语音 ---- */
 
 .tutor-head-title {
@@ -4094,6 +4393,42 @@ svg {
 
   .tutor-messages {
     padding: 12px 12px 8px;
+  }
+
+  .tutor-context-bar {
+    padding: 6px 12px 3px;
+    gap: 5px;
+  }
+
+  .tutor-ctx-btn {
+    padding: 4px 8px;
+    font-size: 10px;
+  }
+
+  .tutor-refs {
+    padding: 6px 12px 3px;
+    gap: 5px;
+  }
+
+  .tutor-ref-text {
+    max-width: 168px;
+  }
+
+  .tutor-pick-toolbar {
+    top: max(8px, env(safe-area-inset-top));
+    gap: 6px;
+    padding: 7px 10px;
+    border-radius: 16px;
+    font-size: 11px;
+  }
+
+  .tutor-pick-hint {
+    font-size: 10.5px;
+  }
+
+  .tutor-ctx-tag {
+    max-width: 180px;
+    font-size: 10px;
   }
 }
 

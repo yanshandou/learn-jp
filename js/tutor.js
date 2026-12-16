@@ -85,6 +85,32 @@
   var liveController = null;
   var liveCurrent = { user: null, ai: null };
 
+  var MAX_REFS = 8;
+  var REF_TEXT_LIMIT = 1500;
+  var pageRefs = [];
+  var refSeq = 0;
+  var autoHighlightOn = false;
+  var autoBoxItems = [];
+  var autoPollTimer = null;
+  var pick = {
+    active: false,
+    dragging: false,
+    pointerId: null,
+    pointerKnown: false,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    moved: false,
+    hoverEl: null,
+    hoverMeta: null,
+    previousFocus: null
+  };
+  var DRAG_SELECTOR =
+    '[data-tutor-ref], #question-card, .kana-cell[data-id], .option, .mode-card, .lesson-card, ' +
+    '.memory-card, .build-tile, p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, dt, dd, ' +
+    'figcaption, label, button, a, input, textarea, select';
+
   function $(selector, root) {
     return (root || document).querySelector(selector);
   }
@@ -514,6 +540,25 @@
           '，步数 ' + memory.moves + '，错误 ' + memory.errors + ' 次' + (memory.finished ? '（已完成）' : '')
       );
     }
+    if (context.build) {
+      var build = context.build;
+      lines.push(
+        '假名拼合：第 ' + build.index + ' / ' + build.total + ' 题，目标 ' + build.kana + '（' + build.romaji + '，' +
+          build.meaning + '），词块：' + (build.chunks || []).join(' / ') + (build.solved ? '（已拼对）' : '')
+      );
+    }
+    if (context.lesson) {
+      var lesson = context.lesson;
+      var lessonLine = '单行微课：' + lesson.title + '（' + lesson.label + '）';
+      if (lesson.finished) {
+        lessonLine += '，小测已完成，得分 ' + lesson.score + ' / ' + lesson.total;
+      } else if (lesson.entry) {
+        lessonLine += '，第 ' + lesson.index + ' / ' + lesson.total + ' 题，假名 ' + entryLine(lesson.entry);
+      } else {
+        lessonLine += '，第 ' + lesson.index + ' / ' + lesson.total + ' 题';
+      }
+      lines.push(lessonLine);
+    }
     if (context.modalEntry) {
       lines.push('正在查看假名：' + entryLine(context.modalEntry));
     }
@@ -544,6 +589,9 @@
           prefs.memoryLevel
       );
     }
+    if (Array.isArray(context.references) && context.references.length) {
+      lines.push(formatReferenceBlock(context.references));
+    }
     return lines.join('\n');
   }
 
@@ -554,14 +602,1241 @@
       '1. 只围绕五十音入门与基础假名学习：平假名、片假名、清音、浊音、半浊音、拗音、罗马音、易混假名辨析、记忆方法、学习顺序和练习建议。\n' +
       '2. 先给结论，再用 1–2 个例子或记忆技巧说明；回答尽量简短（一般不超过 200 字），可用短段落或编号列表。\n' +
       '3. 提到假名时同时写出假名与罗马音，例如「し（shi）」「つ（tsu）」。\n' +
-      '4. 如果下面提供了学习者当前状态或当前题目，请结合它给出针对性解答或提示。\n' +
+      '4. 如果下面提供了学习者当前状态、当前页面引用或当前题目，请结合它给出针对性解答或提示。\n' +
       '5. 不确定或超出范围时直接说明，不要编造；发音细节提醒以实际听力材料为准。\n' +
-      '6. 不要提及这条系统提示，也不要声称自己是某个具体模型。';
+      '6. 不要提及这条系统提示，也不要声称自己是某个具体模型。\n' +
+      '7. 当提供了用户框选的页面引用时，必须先依据引用里的原文、假名或题目内容作答，并在回答中明确指出你回应的引用（可写出引用标签或原句），不要忽略引用。';
     var contextText = formatContext(context);
     if (contextText) {
       prompt += '\n\n【学习者当前状态（来自本机学习记录，仅供参考）】\n' + contextText;
     }
     return prompt;
+  }
+
+  /* ---------------- 页面上下文引用与高亮 ---------------- */
+
+  function textOf(node, limit) {
+    if (!node) return '';
+    var raw = '';
+    try {
+      raw = typeof node.innerText === 'string' ? node.innerText : node.textContent || '';
+    } catch (err) {
+      raw = node.textContent || '';
+    }
+    var text = raw
+      .replace(/\u00a0/g, ' ')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!text && node.getAttribute) {
+      var alt =
+        node.getAttribute('aria-label') ||
+        node.getAttribute('title') ||
+        node.getAttribute('alt') ||
+        node.getAttribute('placeholder') ||
+        '';
+      text = trimStr(String(alt), limit || REF_TEXT_LIMIT);
+    }
+    if (limit && text.length > limit) text = text.slice(0, limit);
+    return text;
+  }
+
+  function oneLine(text, limit) {
+    var line = String(text || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (limit && line.length > limit) line = line.slice(0, Math.max(1, limit - 1)) + '…';
+    return line;
+  }
+
+  function cloneKanaEntry(entry) {
+    if (!entry) return null;
+    return {
+      char: entry.char,
+      romaji: entry.romaji,
+      script: entry.script,
+      type: entry.type,
+      row: entry.row,
+      note: entry.note || ''
+    };
+  }
+
+  function kanaById(id) {
+    if (!id || !window.KANA || !window.KANA.byId) return null;
+    var entry = window.KANA.byId[id];
+    return entry ? cloneKanaEntry(entry) : null;
+  }
+
+  function findKanaEntryByChar(char, preferScript) {
+    if (!char || !window.KANA || !Array.isArray(window.KANA.entries)) return null;
+    var target = String(char).trim();
+    var fallback = null;
+    for (var i = 0; i < window.KANA.entries.length; i += 1) {
+      var entry = window.KANA.entries[i];
+      if (entry.char !== target) continue;
+      if (!preferScript || entry.script === preferScript) return cloneKanaEntry(entry);
+      if (!fallback) fallback = cloneKanaEntry(entry);
+    }
+    return fallback;
+  }
+
+  function extractKanaFromText(text) {
+    var out = [];
+    if (!text || !window.KANA || !Array.isArray(window.KANA.entries)) return out;
+    var byChar = Object.create(null);
+    window.KANA.entries.forEach(function (entry) {
+      if (!entry || !entry.char || byChar[entry.char]) return;
+      byChar[entry.char] = entry;
+    });
+    var source = String(text);
+    var i = 0;
+    while (i < source.length && out.length < 6) {
+      var two = source.substr(i, 2);
+      var matched = byChar[two] || byChar[source.charAt(i)];
+      if (!matched) {
+        i += 1;
+        continue;
+      }
+      out.push(cloneKanaEntry(matched));
+      i += matched.char.length;
+    }
+    return out;
+  }
+
+  function entryForElement(el, ctx) {
+    if (el && el.dataset) {
+      var id = el.dataset.entry || el.dataset.entryId || '';
+      if (id) {
+        var byId = kanaById(id);
+        if (byId) return byId;
+      }
+      if (el.dataset.kana) {
+        var found = findKanaEntryByChar(el.dataset.kana, el.dataset.script || '');
+        if (found) return found;
+      }
+    }
+    if (ctx && ctx.quiz && ctx.quiz.entry) return cloneKanaEntry(ctx.quiz.entry);
+    return null;
+  }
+
+  function refLabel(ref) {
+    if (!ref) return '';
+    return ref.title + (ref.short ? ' · ' + ref.short : '');
+  }
+
+  function formatReferenceBlock(references, heading) {
+    if (!Array.isArray(references) || !references.length) return '';
+    var lines = [];
+    lines.push(heading || '【用户框选的页面引用（' + references.length + ' 个，请结合回答）】');
+    references.forEach(function (ref, index) {
+      lines.push('引用 ' + (index + 1) + '：' + refLabel(ref));
+      var text = trimStr(String(ref.text || ''), REF_TEXT_LIMIT);
+      if (text) lines.push('内容：' + text);
+      if (Array.isArray(ref.kana) && ref.kana.length) {
+        lines.push(
+          '关联假名：' +
+            ref.kana
+              .map(function (entry) {
+                return entryLine(entry);
+              })
+              .join('；')
+        );
+      }
+    });
+    return lines.join('\n');
+  }
+
+  function augmentUserText(text, references) {
+    if (!Array.isArray(references) || !references.length) return text;
+    var lines = [];
+    lines.push('【用户框选的页面引用（' + references.length + ' 个，请结合回答）】');
+    references.forEach(function (ref, index) {
+      lines.push('引用 ' + (index + 1) + '：' + refLabel(ref));
+      var content = trimStr(String(ref.text || ''), REF_TEXT_LIMIT);
+      if (content) lines.push('内容：' + content);
+      if (Array.isArray(ref.kana) && ref.kana.length) {
+        lines.push(
+          '关联假名：' +
+            ref.kana
+              .map(function (entry) {
+                return entryLine(entry);
+              })
+              .join('；')
+        );
+      }
+    });
+    lines.push('【用户问题】');
+    lines.push(text);
+    return lines.join('\n');
+  }
+
+  function snapshotReferences() {
+    return pageRefs.map(function (ref) {
+      return {
+        title: ref.title,
+        short: ref.short,
+        text: trimStr(String(ref.text || ''), REF_TEXT_LIMIT),
+        kana: (ref.kana || []).map(cloneKanaEntry)
+      };
+    });
+  }
+
+  function attachReferences(context, references) {
+    var out = {};
+    if (context && typeof context === 'object') {
+      Object.keys(context).forEach(function (key) {
+        out[key] = context[key];
+      });
+    }
+    if (Array.isArray(references) && references.length) out.references = references;
+    return out;
+  }
+
+  function isExcludedEl(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (el === document.documentElement || el === document.body) return true;
+    return !!(el.closest && el.closest('#tutor-root, #tutor-ctx-overlay, #tutor-pick-layer, #tutor-pick-toolbar, script, style, noscript'));
+  }
+
+  var INLINE_SELECTOR = 'span, em, strong, b, i, small, mark, u, s, code, sup, sub, abbr, time, q, cite';
+  var BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, th, dt, dd, button, a, label, summary, caption, pre';
+
+  function resolveRefTarget(node) {
+    var el = node && node.nodeType === 3 ? node.parentElement : node;
+    if (!el || el.nodeType !== 1) return null;
+    if (isExcludedEl(el)) return null;
+    var tagged = el.closest('[data-tutor-ref]');
+    if (tagged && !isExcludedEl(tagged)) return tagged;
+    var cell = el.closest('.kana-cell[data-id]');
+    if (cell && !isExcludedEl(cell)) return cell;
+    var inline = el.closest(INLINE_SELECTOR);
+    var block = (inline || el).closest(BLOCK_SELECTOR);
+    if (block && !isExcludedEl(block)) return block;
+    return el;
+  }
+
+  function visibleRect(el) {
+    if (!el || !el.isConnected) return null;
+    var style = null;
+    try {
+      style = window.getComputedStyle(el);
+    } catch (err) {
+      style = null;
+    }
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) return null;
+    var rect = el.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    if (rect.bottom <= 0 || rect.right <= 0 || rect.top >= window.innerHeight || rect.left >= window.innerWidth) return null;
+    return rect;
+  }
+
+  function placeBox(box, rect) {
+    if (!box) return;
+    if (!rect) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.style.left = Math.round(rect.left) + 'px';
+    box.style.top = Math.round(rect.top) + 'px';
+    box.style.width = Math.max(1, Math.round(rect.width)) + 'px';
+    box.style.height = Math.max(1, Math.round(rect.height)) + 'px';
+    box.classList.toggle('is-tag-below', rect.top < 30);
+    box.classList.toggle('is-tag-right', rect.left > window.innerWidth - 250);
+  }
+
+  function buildQuestionReference(el, ctx, preview) {
+    var entry = entryForElement(el, ctx);
+    var short = entry ? entry.char : el.dataset.kana || oneLine(textOf(el, 40), 18);
+    if (preview) return { title: '题目卡', short: short };
+    var lines = [];
+    var promptEl = $('#question-prompt');
+    if (promptEl) {
+      var promptText = textOf(promptEl, 120);
+      if (promptText) lines.push('题干：' + promptText);
+    }
+    var cardText = textOf(el, 600);
+    if (cardText) lines.push('卡片内容：' + cardText);
+    var quiz = ctx && ctx.quiz;
+    if (quiz) {
+      lines.push(
+        '题号：第 ' + quiz.index + ' / ' + quiz.total + ' 题，题型：' + (ASK_LABEL[quiz.ask] || quiz.ask || el.dataset.ask || '练习')
+      );
+      if (Array.isArray(quiz.options) && quiz.options.length) lines.push('选项：' + quiz.options.join(' / '));
+      if (quiz.correctValue) lines.push('正确答案：' + quiz.correctValue);
+      if (quiz.locked) lines.push('本题已作答。');
+    } else {
+      if (el.dataset.ask) lines.push('题型：' + (ASK_LABEL[el.dataset.ask] || el.dataset.ask));
+      var optionEls = document.querySelectorAll('#options .option');
+      var optionTexts = [];
+      for (var i = 0; i < optionEls.length && i < 8; i += 1) {
+        optionTexts.push(optionEls[i].dataset.value || oneLine(optionEls[i].innerText, 16));
+      }
+      if (optionTexts.length) lines.push('选项：' + optionTexts.join(' / '));
+      if (el.dataset.answer) lines.push('正确答案：' + el.dataset.answer);
+    }
+    if (entry) {
+      lines.push('关联假名：' + entryLine(entry));
+      if (entry.note) lines.push('提示：' + entry.note);
+    }
+    var fullText = lines.join('\n');
+    return {
+      title: '题目卡',
+      short: short,
+      text: fullText,
+      kana: entry ? [entry] : extractKanaFromText(fullText)
+    };
+  }
+
+  function buildKanaCellReference(el, ctx, preview) {
+    var id = el.dataset.id || '';
+    var entry = kanaById(id);
+    if (!entry) {
+      var charEl = $('.kana-char', el);
+      entry = findKanaEntryByChar(textOf(charEl || el, 20), id.charAt(0) === 'k' ? 'kata' : 'hira');
+    }
+    var short = entry ? entry.char : oneLine(textOf(el, 40), 18);
+    if (preview) return { title: '假名格', short: short };
+    var lines = [];
+    var cellText = textOf(el, 300);
+    if (cellText) lines.push('单元格内容：' + cellText);
+    if (entry) {
+      lines.push('关联假名：' + entryLine(entry));
+      if (entry.note) lines.push('提示：' + entry.note);
+    }
+    var fullText = lines.join('\n');
+    return {
+      title: '假名格',
+      short: short,
+      text: fullText,
+      kana: entry ? [entry] : extractKanaFromText(fullText)
+    };
+  }
+
+  function buildOptionReference(el, ctx, preview) {
+    var value = el.dataset.value || oneLine(textOf(el, 40), 18);
+    if (preview) return { title: '选项', short: value };
+    var lines = [];
+    var optionText = textOf(el, 200);
+    if (optionText) lines.push('选项内容：' + optionText);
+    var quiz = ctx && ctx.quiz;
+    if (quiz && quiz.entry) {
+      lines.push('所属题目：第 ' + quiz.index + ' / ' + quiz.total + ' 题，假名 ' + entryLine(quiz.entry));
+      var promptEl = $('#question-prompt');
+      if (promptEl) lines.push('题干：' + textOf(promptEl, 120));
+      if (Array.isArray(quiz.options) && quiz.options.length) lines.push('全部选项：' + quiz.options.join(' / '));
+      if (quiz.correctValue) {
+        lines.push('正确答案：' + quiz.correctValue + (quiz.correctValue === value ? '（当前选项正确）' : ''));
+      }
+    } else if (el.dataset.value) {
+      lines.push('选项值：' + el.dataset.value);
+    }
+    var fullText = lines.join('\n');
+    var kana = quiz && quiz.entry ? [cloneKanaEntry(quiz.entry)] : extractKanaFromText(fullText);
+    return { title: '选项', short: value, text: fullText, kana: kana };
+  }
+
+  function buildFlashReference(el, ctx, preview) {
+    var entry = kanaById(el.dataset.entryId || '');
+    if (!entry && ctx && ctx.flash && ctx.flash.entry) entry = cloneKanaEntry(ctx.flash.entry);
+    if (!entry) entry = extractKanaFromText(textOf(el, 200))[0] || null;
+    var short = entry ? entry.char : oneLine(textOf(el, 40), 18);
+    if (preview) return { title: '闪卡', short: short };
+    var lines = [];
+    var cardText = textOf(el, 400);
+    if (cardText) lines.push('卡片内容：' + cardText);
+    if (entry) {
+      lines.push('关联假名：' + entryLine(entry));
+      if (entry.note) lines.push('提示：' + entry.note);
+    }
+    if (ctx && ctx.flash) {
+      lines.push(
+        '进度：剩余 ' + ctx.flash.remaining + ' / ' + ctx.flash.total + ' 张，' +
+          (ctx.flash.flipped ? '已翻面' : '未翻面')
+      );
+    }
+    var fullText = lines.join('\n');
+    return { title: '闪卡', short: short, text: fullText, kana: entry ? [entry] : extractKanaFromText(fullText) };
+  }
+
+  function buildModalReference(el, ctx, preview) {
+    var entry = ctx && ctx.modalEntry ? cloneKanaEntry(ctx.modalEntry) : null;
+    if (!entry) {
+      var kanaEl = $('#modal-kana');
+      var tagEl = $('#modal-tag');
+      var prefer = tagEl && textOf(tagEl, 60).indexOf('片假名') !== -1 ? 'kata' : '';
+      entry = findKanaEntryByChar(textOf(kanaEl, 20), prefer) || extractKanaFromText(textOf(el, 300))[0] || null;
+    }
+    var short = entry ? entry.char : oneLine(textOf(el, 60), 18);
+    if (preview) return { title: '假名详情', short: short };
+    var lines = ['弹窗内容：' + textOf(el, 600)];
+    if (entry) {
+      lines.push('关联假名：' + entryLine(entry));
+      if (entry.note) lines.push('提示：' + entry.note);
+    }
+    var fullText = lines.join('\n');
+    return {
+      title: '假名详情',
+      short: short,
+      text: fullText,
+      kana: entry ? [entry] : extractKanaFromText(fullText)
+    };
+  }
+
+  function buildMemoryCardReference(el, ctx, preview) {
+    var faceEl = el.querySelector('.memory-kana, .memory-romaji');
+    var frontEl = el.querySelector('.memory-front');
+    var faceText = faceEl ? textOf(faceEl, 40) : textOf(frontEl || el, 40);
+    var short = oneLine(faceText || textOf(el, 40), 18);
+    if (preview) return { title: '翻牌卡片', short: short };
+    var lines = [];
+    lines.push('卡片：' + (faceText || short));
+    if (el.dataset.kind) lines.push('类型：' + (el.dataset.kind === 'kana' ? '假名' : el.dataset.kind === 'romaji' ? '罗马音' : el.dataset.kind));
+    var label = el.getAttribute('aria-label');
+    if (label) lines.push('说明：' + label);
+    var frontText = frontEl ? textOf(frontEl, 120) : '';
+    if (frontText) lines.push('牌面内容：' + frontText);
+    var fullText = lines.join('\n');
+    var kana = extractKanaFromText(faceText);
+    if (!kana.length && window.KANA && Array.isArray(window.KANA.entries)) {
+      var target = trimStr(faceText, 16).toLowerCase();
+      for (var i = 0; i < window.KANA.entries.length; i += 1) {
+        if (window.KANA.entries[i].romaji === target && window.KANA.entries[i].script === 'hira') {
+          kana = [cloneKanaEntry(window.KANA.entries[i])];
+          break;
+        }
+      }
+    }
+    return { title: '翻牌卡片', short: short, text: fullText, kana: kana };
+  }
+
+  function buildMemoryBoardReference(el, ctx, preview) {
+    var mem = ctx && ctx.memory;
+    var short = mem ? '已配对 ' + mem.matched + ' / ' + mem.pairs : oneLine(textOf(el, 40), 18);
+    if (preview) return { title: '翻牌板', short: short };
+    var lines = [];
+    if (mem) {
+      lines.push(
+        '配对翻牌：' + mem.level + '，已配对 ' + mem.matched + ' / ' + mem.pairs + '，步数 ' + mem.moves +
+          '，错误 ' + mem.errors + ' 次' + (mem.finished ? '（已完成）' : '')
+      );
+    }
+    var cards = el.querySelectorAll('.memory-card');
+    var faces = [];
+    for (var i = 0; i < cards.length && i < 24; i += 1) {
+      var face = cards[i].querySelector('.memory-kana, .memory-romaji');
+      if (face) faces.push(oneLine(face.innerText || face.textContent || '', 12));
+    }
+    if (faces.length) lines.push('牌面：' + faces.join(' / '));
+    var fullText = lines.join('\n');
+    return { title: '翻牌板', short: short, text: fullText, kana: extractKanaFromText(faces.join(' ')) };
+  }
+
+  function buildBuildTargetReference(el, ctx, preview) {
+    var kana = el.dataset.kana || '';
+    var romaji = el.dataset.romaji || '';
+    var chunks = (el.dataset.chunks || '').split('|').filter(function (part) {
+      return !!part;
+    });
+    var short = kana || romaji || oneLine(textOf(el, 40), 18);
+    if (preview) return { title: '假名拼合', short: short };
+    var build = ctx && ctx.build;
+    var meaning = build && build.meaning ? build.meaning : '';
+    var lines = [];
+    lines.push(
+      '假名拼合目标：' + (kana || short) + '（' + romaji + (meaning ? '，' + meaning : '') + '）'
+    );
+    if (chunks.length) lines.push('可拼词块：' + chunks.join(' / '));
+    if (build) {
+      lines.push('进度：第 ' + build.index + ' / ' + build.total + ' 题' + (build.solved ? '（已拼对）' : ''));
+    }
+    var elText = textOf(el, 300);
+    if (elText) lines.push('页面内容：' + elText);
+    var fullText = lines.join('\n');
+    return {
+      title: '假名拼合',
+      short: short,
+      text: fullText,
+      kana: extractKanaFromText(kana || fullText)
+    };
+  }
+
+  function buildTileReference(el, ctx, preview) {
+    var tileText = el.dataset.text || oneLine(textOf(el, 40), 18);
+    if (preview) return { title: '词块', short: tileText };
+    var lines = ['词块：' + tileText];
+    var build = ctx && ctx.build;
+    if (build) {
+      lines.push(
+        '所属题目：第 ' + build.index + ' / ' + build.total + ' 题，目标 ' + build.kana + '（' + build.romaji +
+          '，' + build.meaning + '）'
+      );
+      if (Array.isArray(build.chunks) && build.chunks.length) lines.push('全部词块：' + build.chunks.join(' / '));
+    }
+    var fullText = lines.join('\n');
+    return { title: '词块', short: tileText, text: fullText, kana: extractKanaFromText(tileText) };
+  }
+
+  function buildLessonCardReference(el, ctx, preview) {
+    var titleEl = el.querySelector('.lesson-card-title');
+    var short = oneLine((titleEl && titleEl.innerText) || textOf(el, 60), 18);
+    if (preview) return { title: '微课', short: short };
+    var fullText = textOf(el, 500);
+    return { title: '微课', short: short, text: fullText, kana: extractKanaFromText(fullText) };
+  }
+
+  function buildLessonQuestionReference(el, ctx, preview) {
+    var entry = kanaById(el.dataset.entryId || '');
+    if (!entry && ctx && ctx.lesson && ctx.lesson.entry) entry = cloneKanaEntry(ctx.lesson.entry);
+    if (!entry && el.dataset.kana) entry = findKanaEntryByChar(el.dataset.kana, '');
+    var short = (entry && entry.char) || el.dataset.kana || el.dataset.answer || oneLine(textOf(el, 40), 18);
+    if (preview) return { title: '微课小测', short: short };
+    var lines = ['小测内容：' + textOf(el, 300)];
+    if (el.dataset.answer) lines.push('正确答案：' + el.dataset.answer);
+    if (entry) {
+      lines.push('关联假名：' + entryLine(entry));
+      if (entry.note) lines.push('提示：' + entry.note);
+    }
+    if (ctx && ctx.lesson) {
+      lines.push(
+        '所属微课：' + ctx.lesson.title + '（' + ctx.lesson.label + '），第 ' + ctx.lesson.index + ' / ' +
+          ctx.lesson.total + ' 题'
+      );
+    }
+    var fullText = lines.join('\n');
+    return {
+      title: '微课小测',
+      short: short,
+      text: fullText,
+      kana: entry ? [entry] : extractKanaFromText(fullText)
+    };
+  }
+
+  function buildFeedbackReference(el, ctx, preview) {
+    var text = textOf(el, 300);
+    var short = oneLine(text, 18);
+    if (preview) return { title: '答题反馈', short: short };
+    var lines = ['反馈内容：' + text];
+    var entry = null;
+    if (ctx && ctx.quiz && ctx.quiz.entry) entry = cloneKanaEntry(ctx.quiz.entry);
+    else if (ctx && ctx.lesson && ctx.lesson.entry) entry = cloneKanaEntry(ctx.lesson.entry);
+    if (entry) {
+      lines.push('关联假名：' + entryLine(entry));
+      if (ctx.quiz && ctx.quiz.correctValue) lines.push('正确答案：' + ctx.quiz.correctValue);
+    }
+    var fullText = lines.join('\n');
+    return {
+      title: '答题反馈',
+      short: short,
+      text: fullText,
+      kana: entry ? [entry] : extractKanaFromText(fullText)
+    };
+  }
+
+  function genericRefTitle(el) {
+    var tag = el.tagName;
+    if (el.classList) {
+      if (el.classList.contains('mode-card')) return '练习模式';
+      if (el.classList.contains('lesson-target')) return '讲解文字';
+      if (el.classList.contains('lesson-point')) return '讲解条目';
+      if (el.classList.contains('lesson-cell')) return '假名对照';
+      if (el.classList.contains('lesson-pitfall')) return '易错点';
+      if (el.classList.contains('lesson-review-text')) return '复习建议';
+      if (el.classList.contains('kana-char')) return '假名';
+      if (el.classList.contains('nav-btn')) return '导航按钮';
+    }
+    if (/^H[1-6]$/.test(tag)) return '标题';
+    if (tag === 'P') return '讲解文字';
+    if (tag === 'LI') return '列表项';
+    if (tag === 'BLOCKQUOTE') return '引用段落';
+    if (tag === 'BUTTON' || el.getAttribute('role') === 'button') return '按钮';
+    if (tag === 'A') return '链接';
+    if (tag === 'LABEL') return '标签';
+    if (tag === 'TD' || tag === 'TH') return '表格单元格';
+    if (tag === 'DT') return '术语';
+    if (tag === 'DD') return '说明项';
+    if (tag === 'FIGCAPTION') return '图片说明';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return '输入项';
+    if (tag === 'IMG' || tag === 'SVG') return '图标';
+    if (tag === 'FOOTER') return '页脚';
+    return '页面文字';
+  }
+
+  function buildGenericReference(el, preview) {
+    var text = textOf(el, REF_TEXT_LIMIT);
+    if (!text) {
+      var label = trimStr(
+        (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt'))) || '',
+        300
+      );
+      if (!label) return null;
+      text = label;
+    }
+    var title = genericRefTitle(el);
+    var short = oneLine(text, 18);
+    if (preview) return { title: title, short: short };
+    return { title: title, short: short, text: text, kana: extractKanaFromText(text) };
+  }
+
+  function buildReference(el, preview) {
+    if (!el || el.nodeType !== 1) return null;
+    if (isExcludedEl(el)) return null;
+    var ctx = getSafeContext() || {};
+    var tag = el.getAttribute('data-tutor-ref') || '';
+    if (el.id === 'question-card' || tag === '题目卡') return buildQuestionReference(el, ctx, preview);
+    if (el.classList.contains('kana-cell') && el.dataset.id) return buildKanaCellReference(el, ctx, preview);
+    if (el.id === 'flash-card' || tag === '闪卡') return buildFlashReference(el, ctx, preview);
+    if (el.id === 'memory-board') return buildMemoryBoardReference(el, ctx, preview);
+    if (el.classList.contains('memory-card')) return buildMemoryCardReference(el, ctx, preview);
+    if (el.id === 'build-target') return buildBuildTargetReference(el, ctx, preview);
+    if (el.classList.contains('build-tile')) return buildTileReference(el, ctx, preview);
+    if (el.id === 'lesson-question') return buildLessonQuestionReference(el, ctx, preview);
+    if (el.classList.contains('lesson-card')) return buildLessonCardReference(el, ctx, preview);
+    if (el.classList.contains('modal-card')) return buildModalReference(el, ctx, preview);
+    if (el.classList.contains('option')) return buildOptionReference(el, ctx, preview);
+    if (el.classList.contains('feedback') || el.classList.contains('build-feedback')) {
+      return buildFeedbackReference(el, ctx, preview);
+    }
+    return buildGenericReference(el, preview);
+  }
+
+  function findRefByElement(el) {
+    for (var i = 0; i < pageRefs.length; i += 1) {
+      if (pageRefs[i].el === el) return pageRefs[i];
+    }
+    return null;
+  }
+
+  function createPageReference(el) {
+    var target = resolveRefTarget(el);
+    if (!target) return { ref: null, reason: 'invalid' };
+    var existing = findRefByElement(target);
+    if (existing) return { ref: existing, reason: 'duplicate' };
+    if (pageRefs.length >= MAX_REFS) return { ref: null, reason: 'limit' };
+    var built = buildReference(target, false);
+    if (!built) return { ref: null, reason: 'invalid' };
+    built.id = 'ref-' + (++refSeq);
+    built.el = target;
+    pageRefs.push(built);
+    return { ref: built, reason: 'added' };
+  }
+
+  function announce(message) {
+    if (!els.pickLive) return;
+    els.pickLive.textContent = message || '';
+  }
+
+  function renderRefs() {
+    if (!els.refs) return;
+    if (!pageRefs.length) {
+      els.refs.hidden = true;
+      els.refs.innerHTML = '';
+      return;
+    }
+    var html = '';
+    pageRefs.forEach(function (ref) {
+      var label = refLabel(ref);
+      html +=
+        '<span class="tutor-ref-chip" role="listitem" data-ref-id="' + esc(ref.id) + '">' +
+        '<span class="tutor-ref-text" title="' + esc(label) + '">' + esc('已引用：' + label) + '</span>' +
+        '<button type="button" class="tutor-ref-remove" data-remove-ref="' + esc(ref.id) +
+        '" aria-label="' + esc('移除引用 ' + label) + '">✕</button>' +
+        '</span>';
+    });
+    els.refs.innerHTML = html;
+    els.refs.hidden = false;
+  }
+
+  function renderSelectedBoxes() {
+    if (!els.selectedBoxes) return;
+    els.selectedBoxes.innerHTML = '';
+    pageRefs.forEach(function (ref) {
+      var box = document.createElement('div');
+      box.className = 'tutor-ctx-box is-selected';
+      box.setAttribute('data-ref-id', ref.id);
+      var tag = document.createElement('span');
+      tag.className = 'tutor-ctx-tag';
+      tag.textContent = '已引用 · ' + refLabel(ref);
+      box.appendChild(tag);
+      els.selectedBoxes.appendChild(box);
+      ref.box = box;
+    });
+    positionSelectedBoxes();
+  }
+
+  function positionSelectedBoxes() {
+    pageRefs.forEach(function (ref) {
+      if (!ref.box) return;
+      placeBox(ref.box, visibleRect(ref.el));
+    });
+  }
+
+  function addPageReference(el) {
+    var result = createPageReference(el);
+    if (result.reason === 'added') {
+      renderRefs();
+      renderSelectedBoxes();
+      updateContextStatus();
+      updatePickHint();
+      announce('已引用：' + refLabel(result.ref));
+    } else if (result.reason === 'duplicate') {
+      announce('该元素已在引用中：' + refLabel(result.ref));
+    } else if (result.reason === 'limit') {
+      announce('最多引用 ' + MAX_REFS + ' 个页面元素，请先移除部分引用。');
+    } else {
+      announce('这里没有可引用的页面元素。');
+    }
+    return result.ref;
+  }
+
+  function removePageReference(id, focusAfter) {
+    var idx = -1;
+    for (var i = 0; i < pageRefs.length; i += 1) {
+      if (pageRefs[i].id === id) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) return;
+    var removed = pageRefs[idx];
+    pageRefs.splice(idx, 1);
+    renderRefs();
+    renderSelectedBoxes();
+    updateContextStatus();
+    updatePickHint();
+    announce('已移除引用：' + refLabel(removed));
+    if (!focusAfter || !els.refs) return;
+    var buttons = els.refs.querySelectorAll('.tutor-ref-remove');
+    if (buttons.length) {
+      var next = buttons[Math.min(idx, buttons.length - 1)];
+      if (next && next.focus) next.focus({ preventScroll: true });
+    } else if (els.pickBtn && els.pickBtn.focus) {
+      els.pickBtn.focus({ preventScroll: true });
+    }
+  }
+
+  function clearReferences() {
+    if (!pageRefs.length) return;
+    pageRefs = [];
+    renderRefs();
+    renderSelectedBoxes();
+    updateContextStatus();
+    updatePickHint();
+  }
+
+  function updateContextStatus() {
+    if (!els.ctxStatus) return;
+    var parts = [];
+    if (pick.active) parts.push('框选模式：点击或拖拽页面元素');
+    if (pageRefs.length) parts.push('已引用 ' + pageRefs.length + ' 个页面元素');
+    if (autoHighlightOn) {
+      if (autoBoxItems.length) {
+        parts.push(
+          'AI 当前上下文：' +
+            autoBoxItems
+              .map(function (item) {
+                return item.label;
+              })
+              .join('、')
+        );
+      } else {
+        parts.push('当前没有可高亮的题目、假名或闪卡');
+      }
+    }
+    var text = parts.join(' · ');
+    els.ctxStatus.textContent = text;
+    els.ctxStatus.title = text;
+  }
+
+  function updatePickHint() {
+    if (!els.pickHint) return;
+    if (pageRefs.length) {
+      els.pickHint.textContent = '已引用 ' + pageRefs.length + ' 个，可继续点选或拖拽，Esc 完成';
+    } else {
+      els.pickHint.textContent = '点击页面元素，或拖拽框选区域';
+    }
+  }
+
+  function computeAutoAnchors() {
+    var anchors = [];
+    if (!els.panel || els.panel.hidden) return anchors;
+    var ctx = getSafeContext();
+    if (!ctx) return anchors;
+    function add(el, label) {
+      if (el && el.isConnected) anchors.push({ el: el, label: label });
+    }
+    if (ctx.modalEntry) {
+      add(document.querySelector('.modal-card'), '假名详情 · ' + ctx.modalEntry.char);
+    }
+    if (ctx.quiz && ctx.quiz.entry) {
+      add(document.getElementById('question-card'), '题目卡 · ' + ctx.quiz.entry.char);
+    }
+    if (ctx.flash && ctx.flash.entry) {
+      add(document.getElementById('flash-card'), '闪卡 · ' + ctx.flash.entry.char);
+    }
+    if (ctx.memory) {
+      add(document.getElementById('memory-board'), '翻牌板 · 已配对 ' + ctx.memory.matched + ' / ' + ctx.memory.pairs);
+    }
+    if (ctx.build) {
+      add(document.getElementById('build-target'), '假名拼合 · ' + ctx.build.kana);
+    }
+    if (ctx.lesson) {
+      var lessonQ = document.getElementById('lesson-question');
+      if (lessonQ) {
+        add(lessonQ, '微课小测 · ' + (ctx.lesson.entry ? ctx.lesson.entry.char : ctx.lesson.title));
+      } else {
+        add(document.querySelector('.lesson-detail-card'), '微课 · ' + ctx.lesson.title);
+      }
+    }
+    return anchors;
+  }
+
+  function positionAutoBoxes() {
+    autoBoxItems.forEach(function (item) {
+      placeBox(item.box, visibleRect(item.el));
+    });
+  }
+
+  function refreshAutoBoxes(force) {
+    if (!els.autoBoxes) return;
+    if (!autoHighlightOn || !els.panel || els.panel.hidden || settingsOpen || liveOpen) {
+      if (autoBoxItems.length || els.autoBoxes.firstChild) {
+        autoBoxItems = [];
+        els.autoBoxes.innerHTML = '';
+      }
+      updateContextStatus();
+      return;
+    }
+    var anchors = computeAutoAnchors();
+    var same = !force && anchors.length === autoBoxItems.length;
+    if (same) {
+      for (var i = 0; i < anchors.length; i += 1) {
+        if (anchors[i].el !== autoBoxItems[i].el || anchors[i].label !== autoBoxItems[i].label) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (!same) {
+      els.autoBoxes.innerHTML = '';
+      autoBoxItems = [];
+      anchors.forEach(function (anchor) {
+        var box = document.createElement('div');
+        box.className = 'tutor-ctx-box is-auto';
+        var tag = document.createElement('span');
+        tag.className = 'tutor-ctx-tag';
+        tag.textContent = 'AI 当前上下文 · ' + anchor.label;
+        box.appendChild(tag);
+        els.autoBoxes.appendChild(box);
+        autoBoxItems.push({ el: anchor.el, label: anchor.label, box: box });
+      });
+    }
+    positionAutoBoxes();
+    updateContextStatus();
+  }
+
+  function startAutoPoll() {
+    if (autoPollTimer) return;
+    autoPollTimer = window.setInterval(function () {
+      if (!autoHighlightOn) return;
+      refreshAutoBoxes(false);
+    }, 320);
+  }
+
+  function stopAutoPoll() {
+    if (autoPollTimer) {
+      window.clearInterval(autoPollTimer);
+      autoPollTimer = null;
+    }
+  }
+
+  function clearAutoBoxes() {
+    autoBoxItems = [];
+    if (els.autoBoxes) els.autoBoxes.innerHTML = '';
+    updateContextStatus();
+  }
+
+  function setAutoHighlight(on) {
+    autoHighlightOn = !!on;
+    if (els.autoCtxBtn) {
+      els.autoCtxBtn.setAttribute('aria-pressed', String(autoHighlightOn));
+      els.autoCtxBtn.classList.toggle('is-active', autoHighlightOn);
+    }
+    if (autoHighlightOn) {
+      startAutoPoll();
+      refreshAutoBoxes(true);
+      announce('已开启 AI 当前上下文高亮。');
+    } else {
+      stopAutoPoll();
+      clearAutoBoxes();
+      announce('已关闭 AI 当前上下文高亮。');
+    }
+    updateContextStatus();
+  }
+
+  function toggleAutoHighlight() {
+    setAutoHighlight(!autoHighlightOn);
+  }
+
+  function targetAtPoint(x, y) {
+    var stack = document.elementsFromPoint
+      ? document.elementsFromPoint(x, y)
+      : [document.elementFromPoint(x, y)];
+    for (var i = 0; i < stack.length; i += 1) {
+      var el = stack[i];
+      if (!el || el.nodeType !== 1) continue;
+      if (el.closest('#tutor-ctx-overlay, #tutor-pick-layer, #tutor-pick-toolbar')) continue;
+      if (el.closest('#tutor-root')) return null;
+      if (el === document.documentElement || el === document.body) continue;
+      var target = resolveRefTarget(el);
+      if (target) return target;
+    }
+    return null;
+  }
+
+  function hideHoverBox() {
+    if (els.hoverBox) els.hoverBox.hidden = true;
+    if (els.hoverTag) els.hoverTag.textContent = '';
+    pick.hoverEl = null;
+    pick.hoverMeta = null;
+  }
+
+  function setHoverTarget(el, ref) {
+    pick.hoverEl = el;
+    pick.hoverMeta = ref;
+    if (!el || !ref || !els.hoverBox || !els.hoverTag) {
+      hideHoverBox();
+      return;
+    }
+    var rect = visibleRect(el);
+    if (!rect) {
+      hideHoverBox();
+      return;
+    }
+    els.hoverTag.textContent = '将引用 · ' + refLabel(ref);
+    placeBox(els.hoverBox, rect);
+  }
+
+  function positionHoverBox() {
+    if (!pick.hoverEl) return;
+    var rect = visibleRect(pick.hoverEl);
+    if (!rect) {
+      hideHoverBox();
+      return;
+    }
+    placeBox(els.hoverBox, rect);
+  }
+
+  function updateHoverAt(x, y) {
+    if (!pick.active || pick.dragging) return;
+    var target = targetAtPoint(x, y);
+    if (!target) {
+      if (pick.hoverEl) hideHoverBox();
+      return;
+    }
+    if (pick.hoverEl === target && pick.hoverMeta) {
+      positionHoverBox();
+      return;
+    }
+    var ref = buildReference(target, true);
+    if (!ref) {
+      if (pick.hoverEl) hideHoverBox();
+      return;
+    }
+    setHoverTarget(target, ref);
+  }
+
+  function hideDragBox() {
+    if (els.dragBox) els.dragBox.hidden = true;
+  }
+
+  function placeDragBox() {
+    if (!els.dragBox) return;
+    var left = Math.min(pick.startX, pick.lastX);
+    var top = Math.min(pick.startY, pick.lastY);
+    var width = Math.abs(pick.lastX - pick.startX);
+    var height = Math.abs(pick.lastY - pick.startY);
+    if (width < 1 && height < 1) {
+      els.dragBox.hidden = true;
+      return;
+    }
+    els.dragBox.hidden = false;
+    els.dragBox.style.left = Math.round(left) + 'px';
+    els.dragBox.style.top = Math.round(top) + 'px';
+    els.dragBox.style.width = Math.max(1, Math.round(width)) + 'px';
+    els.dragBox.style.height = Math.max(1, Math.round(height)) + 'px';
+  }
+
+  function collectDragTargets(x1, y1, x2, y2) {
+    var left = Math.min(x1, x2);
+    var right = Math.max(x1, x2);
+    var top = Math.min(y1, y2);
+    var bottom = Math.max(y1, y2);
+    if (right - left < 4 || bottom - top < 4) return [];
+    var nodes = document.querySelectorAll(DRAG_SELECTOR);
+    var hits = [];
+    for (var i = 0; i < nodes.length; i += 1) {
+      var el = nodes[i];
+      if (isExcludedEl(el)) continue;
+      var rect = visibleRect(el);
+      if (!rect) continue;
+      var ix = Math.min(rect.right, right) - Math.max(rect.left, left);
+      var iy = Math.min(rect.bottom, bottom) - Math.max(rect.top, top);
+      if (ix <= 0 || iy <= 0) continue;
+      var cx = rect.left + rect.width / 2;
+      var cy = rect.top + rect.height / 2;
+      var centerIn = cx >= left && cx <= right && cy >= top && cy <= bottom;
+      if (!centerIn && (ix * iy) / (rect.width * rect.height) < 0.5) continue;
+      hits.push(el);
+    }
+    var targets = [];
+    for (var j = 0; j < hits.length; j += 1) {
+      var h = hits[j];
+      var nested = false;
+      for (var k = 0; k < targets.length; k += 1) {
+        if (targets[k].contains(h)) {
+          nested = true;
+          break;
+        }
+      }
+      if (!nested) targets.push(h);
+    }
+    var resolved = [];
+    for (var m = 0; m < targets.length; m += 1) {
+      var rt = resolveRefTarget(targets[m]);
+      if (!rt) continue;
+      if (resolved.indexOf(rt) === -1) resolved.push(rt);
+    }
+    return resolved;
+  }
+
+  function finishDragSelection(x1, y1, x2, y2) {
+    var targets = collectDragTargets(x1, y1, x2, y2);
+    var added = [];
+    var duplicates = 0;
+    var hitLimit = false;
+    for (var i = 0; i < targets.length; i += 1) {
+      var result = createPageReference(targets[i]);
+      if (result.reason === 'added') added.push(result.ref);
+      else if (result.reason === 'duplicate') duplicates += 1;
+      else if (result.reason === 'limit') {
+        hitLimit = true;
+        break;
+      }
+    }
+    if (!targets.length) {
+      var fallback = targetAtPoint((x1 + x2) / 2, (y1 + y2) / 2);
+      if (fallback) {
+        var single = createPageReference(fallback);
+        if (single.reason === 'added') added.push(single.ref);
+        else if (single.reason === 'duplicate') duplicates += 1;
+        else if (single.reason === 'limit') hitLimit = true;
+      }
+    }
+    if (added.length) {
+      renderRefs();
+      renderSelectedBoxes();
+      updateContextStatus();
+      updatePickHint();
+      announce(
+        '已引用 ' + added.length + ' 个页面元素：' +
+          added
+            .map(function (ref) {
+              return refLabel(ref);
+            })
+            .join('、')
+      );
+    } else if (hitLimit) {
+      announce('最多引用 ' + MAX_REFS + ' 个页面元素，请先移除部分引用。');
+    } else if (duplicates) {
+      announce('框选范围内的元素已在引用中。');
+    } else {
+      announce('框选范围内没有可引用的页面元素。');
+    }
+  }
+
+  function selectAtPoint(x, y) {
+    var target = targetAtPoint(x, y);
+    if (!target) {
+      announce('这里没有可引用的页面元素。');
+      return;
+    }
+    var added = addPageReference(target);
+    if (added) hideHoverBox();
+  }
+
+  function onPickPointerDown(event) {
+    if (!pick.active) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    pick.pointerId = event.pointerId;
+    pick.startX = pick.lastX = event.clientX;
+    pick.startY = pick.lastY = event.clientY;
+    pick.pointerKnown = true;
+    pick.moved = false;
+    pick.dragging = false;
+    hideHoverBox();
+    try {
+      els.pickLayer.setPointerCapture(event.pointerId);
+    } catch (err) {
+      /* 忽略 */
+    }
+  }
+
+  function onPickPointerMove(event) {
+    if (!pick.active) return;
+    if (pick.pointerId !== null && event.pointerId !== pick.pointerId) return;
+    pick.lastX = event.clientX;
+    pick.lastY = event.clientY;
+    pick.pointerKnown = true;
+    if (pick.pointerId !== null) {
+      var dx = event.clientX - pick.startX;
+      var dy = event.clientY - pick.startY;
+      if (!pick.moved && Math.sqrt(dx * dx + dy * dy) >= 6) {
+        pick.moved = true;
+        pick.dragging = true;
+        hideHoverBox();
+      }
+      if (pick.dragging) placeDragBox();
+      return;
+    }
+    updateHoverAt(event.clientX, event.clientY);
+  }
+
+  function onPickPointerUp(event) {
+    if (!pick.active) return;
+    if (pick.pointerId === null || event.pointerId !== pick.pointerId) return;
+    event.preventDefault();
+    var x = typeof event.clientX === 'number' ? event.clientX : pick.lastX;
+    var y = typeof event.clientY === 'number' ? event.clientY : pick.lastY;
+    var sx = pick.startX;
+    var sy = pick.startY;
+    var wasDragging = pick.dragging;
+    var moved = pick.moved;
+    pick.pointerId = null;
+    pick.dragging = false;
+    pick.moved = false;
+    try {
+      els.pickLayer.releasePointerCapture(event.pointerId);
+    } catch (err) {
+      /* 忽略 */
+    }
+    hideDragBox();
+    var distance = Math.sqrt((x - sx) * (x - sx) + (y - sy) * (y - sy));
+    if (wasDragging || moved || distance >= 6) {
+      finishDragSelection(sx, sy, x, y);
+    } else {
+      selectAtPoint(x, y);
+    }
+  }
+
+  function onPickPointerCancel(event) {
+    if (!pick.active) return;
+    if (pick.pointerId !== null && event.pointerId !== pick.pointerId) return;
+    pick.pointerId = null;
+    pick.dragging = false;
+    pick.moved = false;
+    hideDragBox();
+    announce('已取消本次框选，可继续选择。');
+  }
+
+  function onPickPointerLeave() {
+    if (!pick.active || pick.pointerId !== null) return;
+    pick.pointerKnown = false;
+    setHoverTarget(null, null);
+  }
+
+  function handleViewportChange() {
+    positionSelectedBoxes();
+    positionAutoBoxes();
+    if (!pick.active) return;
+    if (pick.dragging) {
+      placeDragBox();
+    } else if (pick.hoverEl) {
+      if (pick.pointerKnown) updateHoverAt(pick.lastX, pick.lastY);
+      else positionHoverBox();
+    }
+  }
+
+  function enterPickMode() {
+    if (pick.active) return;
+    if (!els.pickLayer || !els.pickToolbar || !els.panel || els.panel.hidden) return;
+    if (settingsOpen) showSettings(false);
+    if (liveOpen) closeLivePanel();
+    if (recog.active) cancelListening(true);
+    if (speech.speaking) stopSpeaking(true);
+    haltConversation();
+    pick.active = true;
+    pick.dragging = false;
+    pick.moved = false;
+    pick.pointerId = null;
+    pick.pointerKnown = false;
+    pick.hoverEl = null;
+    pick.hoverMeta = null;
+    pick.startX = pick.startY = pick.lastX = pick.lastY = 0;
+    pick.previousFocus = document.activeElement && typeof document.activeElement.focus === 'function' ? document.activeElement : null;
+    els.pickLayer.hidden = false;
+    els.pickToolbar.hidden = false;
+    if (els.pickBtn) {
+      els.pickBtn.setAttribute('aria-pressed', 'true');
+      els.pickBtn.classList.add('is-active');
+    }
+    document.documentElement.classList.add('is-tutor-picking');
+    document.body.classList.add('is-tutor-picking');
+    hideHoverBox();
+    hideDragBox();
+    updatePickHint();
+    updateContextStatus();
+    announce('已进入框选模式，点击或拖拽选择页面元素，按 Esc 或取消按钮退出。');
+    if (els.pickCancel) els.pickCancel.focus({ preventScroll: true });
+  }
+
+  function exitPickMode(opts) {
+    opts = opts || {};
+    if (!pick.active) return;
+    pick.active = false;
+    pick.dragging = false;
+    pick.moved = false;
+    pick.pointerId = null;
+    pick.pointerKnown = false;
+    if (els.pickLayer) els.pickLayer.hidden = true;
+    if (els.pickToolbar) els.pickToolbar.hidden = true;
+    if (els.pickBtn) {
+      els.pickBtn.setAttribute('aria-pressed', 'false');
+      els.pickBtn.classList.remove('is-active');
+    }
+    document.documentElement.classList.remove('is-tutor-picking');
+    document.body.classList.remove('is-tutor-picking');
+    hideHoverBox();
+    hideDragBox();
+    if (opts.restoreFocus !== false) {
+      if (opts.focusEl && opts.focusEl.isConnected) opts.focusEl.focus({ preventScroll: true });
+      else if (els.pickBtn && els.panel && !els.panel.hidden) els.pickBtn.focus({ preventScroll: true });
+    }
+    pick.previousFocus = null;
+    updateContextStatus();
+    updatePickHint();
+    announce(opts.message || '已退出框选模式。');
+  }
+
+  function onPickKeydown(event) {
+    if (!pick.active) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      exitPickMode();
+      return;
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      if (els.pickCancel) els.pickCancel.focus({ preventScroll: true });
+      return;
+    }
+    if (event.target === els.pickCancel && (event.key === 'Enter' || event.key === ' ')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
   }
 
   /* ---------------- 离线基础答疑 ---------------- */
@@ -714,6 +1989,58 @@
         '本组还有 ' + flash.remaining + ' / ' + flash.total + ' 张；先自己回想，再翻开卡片对照，最后按熟悉程度选「记住了」或「再复习」。' +
         (flash.entry.note ? '\n提示：' + flash.entry.note + '。' : '')
       );
+    }
+    if (ctx.build) {
+      var build = ctx.build;
+      var buildKana = extractKanaFromText(build.kana || '');
+      var buildLines = [];
+      buildLines.push(
+        '当前假名拼合：第 ' + build.index + ' / ' + build.total + ' 题，目标读音 ' + build.romaji + '（' +
+          build.meaning + '）。'
+      );
+      buildLines.push(
+        '需要的假名：' +
+          (buildKana.length
+            ? buildKana
+                .map(function (entry) {
+                  return entry.char + '（' + entry.romaji + '）';
+                })
+                .join('、')
+            : build.kana || '见题目') +
+          '。'
+      );
+      if (Array.isArray(build.chunks) && build.chunks.length) {
+        buildLines.push('可拼词块：' + build.chunks.join(' / ') + '。');
+      }
+      if (build.solved) buildLines.push('本题已经拼对，点「下一题」继续。');
+      else buildLines.push('提示：按目标读音把下方词块依次放进答案槽，再点「检查拼合」。');
+      return buildLines.join('\n');
+    }
+    if (ctx.lesson) {
+      var lesson = ctx.lesson;
+      if (lesson.finished) {
+        return (
+          '你已完成「' + lesson.title + '」微课小测，答对 ' + lesson.score + ' 题（共 ' + lesson.total +
+          ' 题）。可以点「再测一次」巩固，或返回微课列表学习下一行。'
+        );
+      }
+      if (lesson.entry) {
+        var lessonLines = [];
+        lessonLines.push(
+          '当前在微课「' + lesson.title + '」（' + lesson.label + '），第 ' + lesson.index + ' / ' +
+            lesson.total + ' 题小测。'
+        );
+        lessonLines.push(
+          '这个假名是「' + lesson.entry.char + '」，读作 ' + lesson.entry.romaji + '（' +
+            entryLine(lesson.entry).replace(/^「[^」]*」/, '') + '）。'
+        );
+        lessonLines.push(
+          lesson.ask === 'dict-romaji2kana' ? '请根据罗马音输入对应假名。' : '请根据假名输入对应罗马音。'
+        );
+        if (lesson.entry.note) lessonLines.push('记忆提示：' + lesson.entry.note + '。');
+        return lessonLines.join('\n');
+      }
+      return '你正在学习微课「' + lesson.title + '」（' + lesson.label + '）。';
     }
     if (ctx.modalEntry) {
       return (
@@ -1038,9 +2365,110 @@
     );
   }
 
+  function refKanaList(ref) {
+    var list = [];
+    var seen = {};
+    function push(entry) {
+      if (!entry || !entry.char) return;
+      var key = (entry.script || '') + ':' + entry.char;
+      if (seen[key]) return;
+      seen[key] = true;
+      list.push(cloneKanaEntry(entry));
+    }
+    if (ref && Array.isArray(ref.kana)) ref.kana.forEach(push);
+    if (!list.length && ref && ref.text) extractKanaFromText(String(ref.text)).forEach(push);
+    return list;
+  }
+
+  function answerReferences(context, question) {
+    var refs = context && Array.isArray(context.references) ? context.references : [];
+    var q = String(question || '');
+    if (!refs.length) return '';
+    var askRead = /怎么读|怎么念|读音|发音|读作|罗马音|读法/.test(q);
+    var askMeaning = /什么意思|啥意思|意思|翻译|含义|讲什么|说什么/.test(q);
+    var lines = [];
+    lines.push('已结合你框选的 ' + refs.length + ' 处页面引用作答：');
+    refs.forEach(function (ref, index) {
+      var label = refLabel(ref);
+      var text = trimStr(String(ref.text || ''), 800);
+      var kanaList = refKanaList(ref);
+      if (refs.length > 1) lines.push('【引用 ' + (index + 1) + '】');
+      lines.push('引用：' + label);
+      if (text) lines.push('原文：' + text);
+      if (kanaList.length) {
+        lines.push(
+          '读音：' +
+            kanaList
+              .map(function (entry) {
+                return entry.char + '（' + entry.romaji + '）';
+              })
+              .join('、')
+        );
+        kanaList.slice(0, 4).forEach(function (entry, i) {
+          lines.push(i + 1 + '. ' + describeEntry(entry));
+        });
+      }
+      if (askMeaning) {
+        if (kanaList.length) {
+          lines.push(
+            '说明：这句原文中出现的假名依次读作 ' +
+              kanaList
+                .map(function (entry) {
+                  return '「' + entry.char + '」' + entry.romaji;
+                })
+                .join('、') +
+              '；结合引用内容，这句是在围绕上述假名做说明。'
+          );
+        } else if (text) {
+          lines.push('说明：引用原文是「' + oneLine(text, 200) + '」；这条内容里没有需要注音的假名，可按字面意思理解。');
+        }
+      } else if (askRead) {
+        if (kanaList.length) {
+          lines.push(
+            '结论：按原文顺序读作 ' +
+              kanaList
+                .map(function (entry) {
+                  return entry.char + ' ' + entry.romaji;
+                })
+                .join('、') +
+              '。'
+          );
+        } else {
+          lines.push('这条引用里没有可注音的假名，可以框选一个假名格、闪卡或含假名的句子再问我怎么读。');
+        }
+      }
+      if (ref.title === '题目卡' || ref.title === '微课小测') {
+        lines.push('题目提示：先看题干里的假名，再对照选项或输入对应罗马音/假名；正确答案已在引用原文中标出。');
+      } else if (ref.title === '闪卡') {
+        lines.push('闪卡提示：先看正面假名回想罗马音，再翻面核对。');
+      }
+    });
+    lines.push('如果想追问某个假名，可以直接说「「し」怎么读」；配置模型接口后还能获得更自由的整句讲解。');
+    return lines.join('\n');
+  }
+
+  function referenceLead(context, question) {
+    var refs = context && Array.isArray(context.references) ? context.references : [];
+    if (!refs.length) return '';
+    var labels = refs
+      .map(function (ref) {
+        return refLabel(ref);
+      })
+      .join('、');
+    return '（已结合框选引用：' + labels + '）\n';
+  }
+
   function offlineAnswer(question, context) {
     var q = trimStr(question, MAX_INPUT);
     if (!q) return null;
+    var ctx = context && typeof context === 'object' ? context : {};
+    var refs = Array.isArray(ctx.references) ? ctx.references : [];
+    if (refs.length) {
+      var directRef = /引用|框选|高亮|选中|圈出|标出|这个元素|这块|这部分|这段|这个段落|这句|这句话|这段文字|这题|这道|这个假名|这张卡|这个卡片|这个题目|它怎么读|它是什么|它什么意思|这个怎么读|这个什么意思|上面/.test(
+        q
+      );
+      if (directRef) return { topic: 'page-reference', answer: answerReferences(ctx, q) };
+    }
     var best = null;
     var bestScore = 0;
     FAQ_RULES.forEach(function (rule) {
@@ -1058,14 +2486,19 @@
     if (best && bestScore >= 8) {
       var text;
       try {
-        text = best.answer(context || {});
+        text = best.answer(ctx);
       } catch (err) {
         text = unmatchedAnswer();
       }
+      if (refs.length) text = referenceLead(ctx, q) + text;
       return { topic: best.id, answer: text };
     }
     var lookup = lookupKana(q);
-    if (lookup) return lookup;
+    if (lookup) {
+      if (refs.length) lookup.answer = referenceLead(ctx, q) + lookup.answer;
+      return lookup;
+    }
+    if (refs.length) return { topic: 'page-reference', answer: answerReferences(ctx, q) };
     return null;
   }
 
@@ -1111,7 +2544,8 @@
         return createPromptSession(info, systemPrompt);
       })
       .then(function (session) {
-        return Promise.resolve(session.prompt(userText)).then(
+        var promptText = augmentUserText(userText, context && context.references);
+        return Promise.resolve(session.prompt(promptText)).then(
           function (answer) {
             try {
               if (typeof session.destroy === 'function') session.destroy();
@@ -2121,6 +3555,7 @@
   function openLivePanel(autoStart) {
     if (!els.live) return Promise.resolve(false);
     if (settingsOpen) showSettings(false);
+    if (pick.active) exitPickMode({ restoreFocus: false });
     haltConversation();
     retryAction = '';
     if (recog.active) cancelListening(true);
@@ -2137,6 +3572,7 @@
     resetLiveTranscripts();
     applyLiveState('idle', '未连接');
     updateVoiceControls();
+    refreshAutoBoxes(true);
     if (autoStart === false) return Promise.resolve(false);
     return startLiveSession();
   }
@@ -2160,6 +3596,7 @@
       els.liveBtn.classList.remove('is-active');
     }
     updateVoiceControls();
+    refreshAutoBoxes(true);
     if (els.input) els.input.focus({ preventScroll: true });
   }
 
@@ -2197,11 +3634,23 @@
 
   function buildApiMessages(context) {
     var list = [{ role: 'system', content: buildSystemPrompt(context) }];
-    var history = state.messages.filter(function (msg) {
-      return !msg.error && msg.content && (msg.role === 'user' || msg.role === 'assistant');
-    });
-    history.slice(-MAX_HISTORY).forEach(function (msg) {
-      list.push({ role: msg.role, content: msg.content.slice(0, 2000) });
+    var refs = context && Array.isArray(context.references) ? context.references : [];
+    var history = state.messages
+      .filter(function (msg) {
+        return !msg.error && msg.content && (msg.role === 'user' || msg.role === 'assistant');
+      })
+      .slice(-MAX_HISTORY);
+    var lastUser = -1;
+    for (var i = history.length - 1; i >= 0; i -= 1) {
+      if (history[i].role === 'user') {
+        lastUser = i;
+        break;
+      }
+    }
+    history.forEach(function (msg, index) {
+      var content = msg.content.slice(0, 2000);
+      if (index === lastUser && refs.length) content = augmentUserText(content, refs);
+      list.push({ role: msg.role, content: content });
     });
     return list;
   }
@@ -2432,6 +3881,7 @@
     var next = !!open;
     if (next && !settingsOpen) {
       if (liveOpen) closeLivePanel();
+      if (pick.active) exitPickMode({ restoreFocus: false });
       haltConversation();
       retryAction = '';
       if (recog.active) cancelListening(true);
@@ -2441,6 +3891,7 @@
     if (els.settings) els.settings.hidden = !settingsOpen;
     if (els.panel) els.panel.classList.toggle('is-settings-open', settingsOpen);
     if (els.settingsBtn) els.settingsBtn.setAttribute('aria-expanded', String(settingsOpen));
+    refreshAutoBoxes(true);
     if (settingsOpen) {
       fillSettingsForm();
       setSettingsStatus('', '');
@@ -2459,11 +3910,13 @@
     window.requestAnimationFrame(function () {
       if (els.panel && !els.panel.hidden) els.panel.classList.add('is-open');
     });
+    refreshAutoBoxes(true);
     if (els.input && !liveOpen) els.input.focus({ preventScroll: true });
   }
 
   function closePanel() {
     if (!els.panel || els.panel.hidden) return;
+    if (pick.active) exitPickMode({ restoreFocus: false });
     haltConversation();
     retryAction = '';
     if (recog.active) cancelListening(true);
@@ -2477,6 +3930,7 @@
       els.toggle.focus({ preventScroll: true });
     }
     showSettings(false);
+    refreshAutoBoxes(true);
     updateVoiceControls();
   }
 
@@ -2488,10 +3942,12 @@
 
   function clearConversation() {
     if (pending) return;
+    if (pick.active) exitPickMode({ restoreFocus: false });
     haltConversation();
     retryAction = '';
     if (recog.active) cancelListening(true);
     stopSpeaking(true);
+    clearReferences();
     state.messages = [];
     saveState();
     renderMessages();
@@ -2518,7 +3974,7 @@
       if (conversationActive) haltConversation();
       updateVoiceControls();
     }
-    var context = getSafeContext();
+    var context = attachReferences(getSafeContext(), snapshotReferences());
     state.messages.push({ role: 'user', content: content, at: Date.now(), channel: '', error: false, note: '' });
     trimMessages();
     saveState();
@@ -2713,6 +4169,37 @@
     if (els.liveClose) {
       els.liveClose.addEventListener('click', closeLivePanel);
     }
+    if (els.pickBtn) {
+      els.pickBtn.addEventListener('click', function () {
+        if (pick.active) exitPickMode();
+        else enterPickMode();
+      });
+    }
+    if (els.autoCtxBtn) {
+      els.autoCtxBtn.addEventListener('click', toggleAutoHighlight);
+    }
+    if (els.pickCancel) {
+      els.pickCancel.addEventListener('click', function () {
+        exitPickMode();
+      });
+    }
+    if (els.pickLayer) {
+      els.pickLayer.addEventListener('pointerdown', onPickPointerDown);
+      els.pickLayer.addEventListener('pointermove', onPickPointerMove);
+      els.pickLayer.addEventListener('pointerup', onPickPointerUp);
+      els.pickLayer.addEventListener('pointercancel', onPickPointerCancel);
+      els.pickLayer.addEventListener('pointerleave', onPickPointerLeave);
+    }
+    if (els.refs) {
+      els.refs.addEventListener('click', function (event) {
+        var btn = event.target && event.target.closest ? event.target.closest('[data-remove-ref]') : null;
+        if (!btn) return;
+        removePageReference(btn.getAttribute('data-remove-ref'), true);
+      });
+    }
+    document.addEventListener('keydown', onPickKeydown, true);
+    document.addEventListener('scroll', handleViewportChange, true);
+    window.addEventListener('resize', handleViewportChange);
     document.addEventListener('keydown', function (event) {
       if (event.key !== 'Escape') return;
       if (!els.panel || els.panel.hidden) return;
@@ -2777,6 +4264,21 @@
     els.liveStart = $('#tutor-live-start');
     els.liveStop = $('#tutor-live-stop');
     els.liveClose = $('#tutor-live-close');
+    els.pickBtn = $('#tutor-pick-btn');
+    els.autoCtxBtn = $('#tutor-auto-ctx-btn');
+    els.ctxStatus = $('#tutor-ctx-status');
+    els.refs = $('#tutor-refs');
+    els.pickLayer = $('#tutor-pick-layer');
+    els.pickToolbar = $('#tutor-pick-toolbar');
+    els.pickCancel = $('#tutor-pick-cancel');
+    els.pickHint = $('#tutor-pick-hint');
+    els.pickLive = $('#tutor-pick-live');
+    els.ctxOverlay = $('#tutor-ctx-overlay');
+    els.autoBoxes = $('#tutor-auto-boxes');
+    els.selectedBoxes = $('#tutor-selected-boxes');
+    els.hoverBox = $('#tutor-ctx-hover');
+    els.hoverTag = $('#tutor-ctx-hover-tag');
+    els.dragBox = $('#tutor-ctx-drag');
 
     if (!els.root || !els.toggle || !els.panel) return;
     initialized = true;
@@ -2806,7 +4308,26 @@
     normalizeBaseUrl: normalizeBaseUrl,
     endpointFor: endpointFor,
     offlineAnswer: function (question, context) {
-      return offlineAnswer(question, context || getSafeContext());
+      return offlineAnswer(
+        question,
+        context || attachReferences(getSafeContext(), snapshotReferences())
+      );
+    },
+    getPageRefs: function () {
+      return snapshotReferences();
+    },
+    getOverlayDebug: function () {
+      return {
+        autoHighlightOn: autoHighlightOn,
+        pickActive: pick.active,
+        pickDragging: pick.dragging,
+        refs: snapshotReferences(),
+        hoverVisible: !!(els.hoverBox && !els.hoverBox.hidden),
+        autoCount: autoBoxItems.length,
+        selectedBoxCount: els.selectedBoxes
+          ? els.selectedBoxes.querySelectorAll('.tutor-ctx-box.is-selected').length
+          : 0
+      };
     },
     buildSystemPrompt: buildSystemPrompt,
     formatContext: formatContext,

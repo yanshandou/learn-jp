@@ -1917,6 +1917,479 @@ def test_tutor_context(browser):
         context.close()
 
 
+def rect_aligned(inner, outer, tol=2.5):
+    if not inner or not outer:
+        return False
+    return all(abs(float(inner[key]) - float(outer[key])) <= tol for key in ("x", "y", "w", "h"))
+
+
+def element_rect(page, selector):
+    return page.evaluate(
+        """(sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: r.left, y: r.top, w: r.width, h: r.height };
+        }""",
+        selector,
+    )
+
+
+def box_rect(page, selector):
+    return page.evaluate(
+        """(sel) => {
+          const el = document.querySelector(sel);
+          if (!el || el.hidden) return null;
+          const r = el.getBoundingClientRect();
+          return { x: r.left, y: r.top, w: r.width, h: r.height };
+        }""",
+        selector,
+    )
+
+
+def test_tutor_page_context(browser):
+    context, page, monitor = new_context(browser)
+    try:
+        wait_tutor_ready(page)
+        open_tutor(page)
+        T.check(page.locator("#tutor-pick-btn").is_visible(), "助教面板显示「框选上下文」入口")
+        T.eq(page.locator("#tutor-pick-btn").inner_text(), "框选上下文", "框选入口文案正确")
+        T.eq(page.locator("#tutor-pick-btn").get_attribute("aria-pressed"), "false", "框选入口默认 aria-pressed=false")
+        T.check(page.locator("#tutor-auto-ctx-btn").is_visible(), "助教面板显示「高亮 AI 上下文」入口")
+        T.eq(page.locator("#tutor-auto-ctx-btn").inner_text(), "高亮 AI 上下文", "自动高亮入口文案正确")
+        T.eq(page.locator("#tutor-auto-ctx-btn").get_attribute("aria-pressed"), "false", "自动高亮默认关闭")
+        T.eq(page.locator("#tutor-refs").is_hidden(), True, "未引用时引用栏隐藏")
+        T.eq(page.locator("#tutor-chips .tutor-chip").count(), 5, "新增上下文工具后快捷提问仍为 5 个")
+        overlay_style = page.evaluate(
+            """() => {
+              const cs = getComputedStyle(document.getElementById('tutor-ctx-overlay'));
+              return { position: cs.position, pointerEvents: cs.pointerEvents };
+            }"""
+        )
+        T.eq(overlay_style["position"], "fixed", "上下文高亮层使用 fixed 定位")
+        T.eq(overlay_style["pointerEvents"], "none", "上下文高亮层不拦截页面交互")
+
+        page.click("#tutor-close")
+        page.wait_for_function("() => document.getElementById('tutor-panel').hidden")
+        go_practice(page)
+        start_mode(page, "kana2romaji")
+        data = qdata(page)
+        kana = data["kana"]
+        romaji = data["romaji"]
+        answer = data["answer"]
+        initial_score = data["score"]
+        open_tutor(page)
+        page.wait_for_timeout(180)
+
+        page.click("#tutor-pick-btn")
+        page.wait_for_function(
+            "() => !document.getElementById('tutor-pick-layer').hidden && !document.getElementById('tutor-pick-toolbar').hidden"
+        )
+        T.eq(page.get_attribute("#tutor-pick-btn", "aria-pressed"), "true", "进入框选后入口 aria-pressed=true")
+        T.check(
+            page.evaluate("document.documentElement.classList.contains('is-tutor-picking')"),
+            "进入框选后根元素标记 is-tutor-picking",
+        )
+        T.eq(page.locator("#tutor-panel").is_hidden(), False, "进入框选时助教面板保持打开")
+        T.eq(page.locator("#tutor-pick-cancel").get_attribute("aria-label"), "取消框选", "框选工具栏取消按钮有无障碍标签")
+        T.check("已进入框选模式" in page.locator("#tutor-pick-live").inner_text(), "进入框选时通过 aria-live 播报")
+        T.check("点击页面元素" in page.locator("#tutor-pick-hint").inner_text(), "框选工具栏显示点选/拖拽提示")
+        toolbar_rect = box_rect(page, "#tutor-pick-toolbar")
+        T.check(
+            toolbar_rect is not None
+            and toolbar_rect["x"] >= -1
+            and toolbar_rect["x"] + toolbar_rect["w"] <= 1441
+            and toolbar_rect["y"] >= 0,
+            "桌面端框选工具栏位于视口内",
+        )
+
+        qbox = page.locator("#question-card").bounding_box()
+        qcx = qbox["x"] + qbox["width"] / 2
+        qcy = qbox["y"] + qbox["height"] / 2
+        page.mouse.move(qcx, qcy)
+        page.wait_for_function("() => !document.getElementById('tutor-ctx-hover').hidden")
+        T.eq(
+            page.locator("#tutor-ctx-hover-tag").inner_text(),
+            "将引用 · 题目卡 · " + kana,
+            "hover 题目卡显示截图式选框标签",
+        )
+        T.check(
+            rect_aligned(box_rect(page, "#tutor-ctx-hover"), element_rect(page, "#question-card")),
+            "hover 选框与题目卡 getBoundingClientRect 对齐",
+        )
+        T.eq(
+            page.evaluate("window.KanaTutor.getOverlayDebug().hoverVisible"),
+            True,
+            "调试状态记录 hover 选框可见",
+        )
+
+        page.mouse.click(qcx, qcy)
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        refs = page.evaluate("() => window.KanaTutor.getPageRefs()")
+        T.eq(len(refs), 1, "点击题目卡生成 1 条引用")
+        T.eq(refs[0]["title"], "题目卡", "题目卡引用标题正确")
+        T.eq(refs[0]["short"], kana, "题目卡引用短标签为当前假名")
+        T.check(
+            "题干：" in refs[0]["text"]
+            and "正确答案：" + answer in refs[0]["text"]
+            and "第 1 / 10 题" in refs[0]["text"],
+            "题目卡引用内容包含题干、题号与正确答案",
+        )
+        T.eq([entry["char"] for entry in refs[0]["kana"]], [kana], "题目卡引用附带关联假名条目")
+        T.eq(page.locator("#tutor-refs").is_hidden(), False, "选中后引用栏显示")
+        T.eq(page.locator("#tutor-refs .tutor-ref-chip").count(), 1, "输入区显示 1 个引用 chip")
+        T.eq(
+            page.locator("#tutor-refs .tutor-ref-text").inner_text(),
+            "已引用：题目卡 · " + kana,
+            "引用 chip 文案为「已引用：题目卡 · 假名」",
+        )
+        T.eq(
+            page.locator("#tutor-refs .tutor-ref-remove").get_attribute("aria-label"),
+            "移除引用 题目卡 · " + kana,
+            "引用 chip 删除按钮有无障碍标签",
+        )
+        T.check("已引用 1 个页面元素" in page.locator("#tutor-ctx-status").inner_text(), "状态栏显示已引用 1 个元素")
+        T.check("已引用 1 个" in page.locator("#tutor-pick-hint").inner_text(), "框选提示更新为已引用 1 个")
+        T.check("已引用：题目卡 · " + kana in page.locator("#tutor-pick-live").inner_text(), "aria-live 播报新增引用")
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-selected"), element_rect(page, "#question-card")),
+            "选中题目卡后高亮框与元素对齐",
+        )
+        T.eq(
+            page.locator(".tutor-ctx-box.is-selected .tutor-ctx-tag").inner_text(),
+            "已引用 · 题目卡 · " + kana,
+            "选中高亮框显示已引用标签",
+        )
+        T.eq(page.locator(".feedback.is-correct, .feedback.is-wrong").count(), 0, "框选题目卡不会触发原答题逻辑")
+        T.eq(page.locator("#quiz-score").inner_text(), initial_score, "框选题目卡不会改变得分")
+
+        option_value = data["options"][0]["value"]
+        option_box = page.locator("#options .option").first.bounding_box()
+        page.mouse.click(option_box["x"] + option_box["width"] / 2, option_box["y"] + option_box["height"] / 2)
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 2")
+        refs = page.evaluate("() => window.KanaTutor.getPageRefs()")
+        T.eq([ref["title"] for ref in refs], ["题目卡", "选项"], "继续点选选项实现多选引用")
+        T.eq(refs[1]["short"], option_value, "选项引用短标签为选项值")
+        T.check(
+            "所属题目：第 1 / 10 题" in refs[1]["text"] and "正确答案：" + answer in refs[1]["text"],
+            "选项引用内容关联所属题目与正确答案",
+        )
+        T.eq(page.locator("#tutor-refs .tutor-ref-chip").count(), 2, "多选后显示 2 个引用 chip")
+        T.eq(page.locator(".tutor-ctx-box.is-selected").count(), 2, "多选后显示 2 个高亮框")
+        T.check("已引用 2 个页面元素" in page.locator("#tutor-ctx-status").inner_text(), "状态栏显示已引用 2 个元素")
+        T.eq(page.locator(".feedback.is-correct, .feedback.is-wrong").count(), 0, "框选选项不会触发原选项点击")
+        T.eq(page.locator("#quiz-score").inner_text(), initial_score, "框选选项不会改变得分")
+
+        page.keyboard.press("Escape")
+        page.wait_for_function(
+            "() => document.getElementById('tutor-pick-layer').hidden && document.getElementById('tutor-pick-toolbar').hidden"
+        )
+        T.eq(page.get_attribute("#tutor-pick-btn", "aria-pressed"), "false", "Esc 退出后框选入口 aria-pressed=false")
+        T.check(
+            not page.evaluate("document.documentElement.classList.contains('is-tutor-picking')"),
+            "Esc 退出后移除 is-tutor-picking 标记",
+        )
+        T.eq(page.locator("#tutor-panel").is_hidden(), False, "Esc 退出框选不会关闭助教面板")
+        T.eq(page.evaluate("window.KanaTutor.getOverlayDebug().pickActive"), False, "Esc 退出后 pickActive=false")
+        T.eq(page.locator("#tutor-refs .tutor-ref-chip").count(), 2, "退出框选后引用 chip 保留")
+        T.eq(page.locator(".tutor-ctx-box.is-selected").count(), 2, "退出框选后页面高亮框保留")
+        T.check(page.locator(".tutor-ctx-box.is-selected").first.is_visible(), "退出框选后高亮框仍可见")
+        T.eq(
+            page.evaluate("document.activeElement === document.getElementById('tutor-pick-btn')"),
+            True,
+            "Esc 退出框选后焦点回到框选入口",
+        )
+
+        ask_tutor(page, "这道题怎么读？")
+        last = tutor_messages(page)[-1]
+        T.check("已结合你框选的 2 处页面引用作答" in last["text"], "离线答疑识别 2 条页面引用")
+        T.check("引用：题目卡 · " + kana in last["text"], "离线答疑回答指出题目卡引用")
+        T.check("引用：选项 · " + option_value in last["text"], "离线答疑回答指出选项引用")
+        T.check("题干：" in last["text"] and kana in last["text"] and romaji in last["text"], "离线答疑回答包含引用原文与关联假名")
+        T.check("正确答案：" + answer in last["text"], "离线答疑回答包含引用题目正确答案")
+        T.check("读音：" + kana + "（" + romaji + "）" in last["text"], "离线答疑给出引用假名读音")
+        T.check("结论：按原文顺序读作 " + kana + " " + romaji in last["text"], "离线答疑按引用原文给出读音结论")
+        ask_tutor(page, "这句话是什么意思？")
+        last = tutor_messages(page)[-1]
+        T.check(
+            "说明：这句原文中出现的假名依次读作" in last["text"] and "「" + kana + "」" + romaji in last["text"],
+            "离线答疑能解释引用句子的含义",
+        )
+
+        page.locator("#tutor-refs .tutor-ref-remove").first.click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        T.eq(page.locator("#tutor-refs .tutor-ref-chip").count(), 1, "删除首个引用后剩余 1 个 chip")
+        T.eq(
+            page.locator("#tutor-refs .tutor-ref-text").inner_text(),
+            "已引用：选项 · " + option_value,
+            "删除引用后保留另一条选项引用",
+        )
+        T.eq(page.locator(".tutor-ctx-box.is-selected").count(), 1, "删除引用后对应高亮框同步减少")
+        T.eq(
+            page.evaluate("document.activeElement && document.activeElement.classList.contains('tutor-ref-remove')"),
+            True,
+            "删除引用后焦点移动到下一个删除按钮",
+        )
+        page.locator("#tutor-refs .tutor-ref-remove").click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 0")
+        T.eq(page.locator("#tutor-refs").is_hidden(), True, "删除全部引用后引用栏隐藏")
+        T.eq(page.locator(".tutor-ctx-box.is-selected").count(), 0, "删除全部引用后高亮框清空")
+        T.eq(page.locator("#tutor-ctx-status").inner_text(), "", "删除全部引用后状态栏清空")
+
+        page.click("#tutor-pick-btn")
+        page.wait_for_function("() => !document.getElementById('tutor-pick-layer').hidden")
+        page.mouse.click(qcx, qcy)
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        page.mouse.click(qcx, qcy)
+        page.wait_for_function(
+            "() => document.getElementById('tutor-pick-live').textContent.indexOf('该元素已在引用中') !== -1"
+        )
+        T.eq(len(page.evaluate("() => window.KanaTutor.getPageRefs()")), 1, "重复点击同一元素不会生成重复引用")
+        page.click("#tutor-pick-cancel")
+        page.wait_for_function(
+            "() => document.getElementById('tutor-pick-layer').hidden && document.getElementById('tutor-pick-toolbar').hidden"
+        )
+        T.eq(page.locator("#tutor-panel").is_hidden(), False, "取消按钮退出后助教面板保持打开")
+        T.eq(page.get_attribute("#tutor-pick-btn", "aria-pressed"), "false", "取消按钮退出后框选入口状态复位")
+        T.eq(len(page.evaluate("() => window.KanaTutor.getPageRefs()")), 1, "取消按钮退出不会丢弃已选引用")
+        page.locator("#tutor-refs .tutor-ref-remove").click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 0")
+
+        page.click("#tutor-close")
+        page.wait_for_function("() => document.getElementById('tutor-panel').hidden")
+        page.click("#quiz-exit")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        page.click('.mode-card[data-mode="lesson"]')
+        page.wait_for_selector(".lesson-list-card")
+        page.click('.lesson-card[data-lesson-id="sa-row"]')
+        page.wait_for_selector(".lesson-detail-card")
+        page.wait_for_timeout(250)
+        target_text = page.locator(".lesson-target").inner_text()
+        open_tutor(page)
+        page.evaluate("() => window.scrollTo(0, 0)")
+        page.wait_for_timeout(120)
+        page.click("#tutor-pick-btn")
+        page.wait_for_function("() => !document.getElementById('tutor-pick-layer').hidden")
+        target_box = page.locator(".lesson-target").bounding_box()
+        page.mouse.move(target_box["x"] + target_box["width"] / 2, target_box["y"] + target_box["height"] / 2)
+        page.wait_for_function("() => !document.getElementById('tutor-ctx-hover').hidden")
+        T.check(
+            page.locator("#tutor-ctx-hover-tag").inner_text().startswith("将引用 · 讲解文字 · "),
+            "hover 微课讲解句子显示讲解文字预览标签",
+        )
+        page.mouse.click(target_box["x"] + target_box["width"] / 2, target_box["y"] + target_box["height"] / 2)
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        refs = page.evaluate("() => window.KanaTutor.getPageRefs()")
+        T.eq(refs[0]["title"], "讲解文字", "框选任意讲解句子生成讲解文字引用")
+        T.eq(refs[0]["text"], target_text, "讲解句子引用保留完整原文")
+        T.eq([entry["char"] for entry in refs[0]["kana"]], ["さ", "し"], "讲解句子引用提取句中关联假名")
+        T.check(
+            any(entry["char"] == "し" and entry["romaji"] == "shi" for entry in refs[0]["kana"]),
+            "讲解句子引用包含し(shi)读音条目",
+        )
+        T.check(
+            page.locator("#tutor-refs .tutor-ref-text").inner_text().startswith("已引用：讲解文字 · "),
+            "讲解句子生成引用 chip",
+        )
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-selected"), element_rect(page, ".lesson-target")),
+            "讲解句子高亮框与原文对齐",
+        )
+
+        before_rect = element_rect(page, ".lesson-target")
+        page.evaluate("() => window.scrollBy(0, 60)")
+        page.wait_for_timeout(140)
+        after_rect = element_rect(page, ".lesson-target")
+        T.check(abs(after_rect["y"] - before_rect["y"]) >= 20, "微课页面滚动后元素位置发生变化")
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-selected"), after_rect),
+            "滚动后选中高亮框仍与元素对齐",
+        )
+        page.set_viewport_size({"width": 1180, "height": 900})
+        page.wait_for_timeout(180)
+        resized_rect = element_rect(page, ".lesson-target")
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-selected"), resized_rect),
+            "窗口 resize 后选中高亮框重新对齐",
+        )
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.wait_for_timeout(180)
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-selected"), element_rect(page, ".lesson-target")),
+            "窗口恢复尺寸后选中高亮框仍对齐",
+        )
+
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => document.getElementById('tutor-pick-layer').hidden")
+        ask_tutor(page, "这句话是什么意思？")
+        last = tutor_messages(page)[-1]
+        T.check("引用：讲解文字 · " in last["text"], "离线答疑识别讲解句子引用")
+        T.check("原文：" + target_text in last["text"], "离线答疑引用框选句子的完整原文")
+        T.check("读音：さ（sa）、し（shi）" in last["text"], "离线答疑给出整句假名读音列表")
+        T.check("说明：这句原文中出现的假名依次读作" in last["text"], "离线答疑对整句引用给出含义说明")
+        page.locator("#tutor-refs .tutor-ref-remove").click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 0")
+
+        page.evaluate("() => window.scrollTo(0, 0)")
+        page.wait_for_timeout(120)
+        page.click("#tutor-pick-btn")
+        page.wait_for_function("() => !document.getElementById('tutor-pick-layer').hidden")
+        goal = page.locator('.lesson-step[data-step="goal"]').bounding_box()
+        x1 = goal["x"] + 30
+        y1 = goal["y"] + 2
+        x2 = goal["x"] + goal["width"] - 40
+        y2 = goal["y"] + goal["height"] - 2
+        page.mouse.move(x1, y1)
+        page.mouse.down()
+        page.mouse.move((x1 + x2) / 2, (y1 + y2) / 2, steps=3)
+        page.wait_for_function("() => !document.getElementById('tutor-ctx-drag').hidden")
+        T.eq(page.evaluate("window.KanaTutor.getOverlayDebug().pickDragging"), True, "拖拽时进入框选拖拽状态")
+        T.eq(page.locator(".tutor-ctx-drag-tag").inner_text(), "松开以引用框内元素", "拖拽框显示松开提示")
+        drag_rect = box_rect(page, "#tutor-ctx-drag")
+        T.check(drag_rect is not None and drag_rect["w"] > 100 and drag_rect["h"] > 20, "拖拽框随鼠标范围显示")
+        page.mouse.move(x2, y2, steps=3)
+        page.mouse.up()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 2")
+        T.eq(page.locator("#tutor-ctx-drag").is_hidden(), True, "松开后拖拽框隐藏")
+        refs = page.evaluate("() => window.KanaTutor.getPageRefs()")
+        T.eq([ref["title"] for ref in refs], ["标题", "讲解文字"], "拖拽框选命中区域内标题与讲解文字")
+        T.check(any("今日目标" in ref["text"] for ref in refs), "拖拽框选标题包含今日目标文字")
+        T.check(any(ref["text"] == target_text for ref in refs), "拖拽框选讲解文字保留完整句子")
+        T.eq(page.locator(".tutor-ctx-box.is-selected").count(), 2, "拖拽框选生成 2 个选中高亮框")
+        T.eq(page.locator("#tutor-refs .tutor-ref-chip").count(), 2, "拖拽框选生成 2 个引用 chip")
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => document.getElementById('tutor-pick-layer').hidden")
+        page.locator("#tutor-refs .tutor-ref-remove").first.click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        page.locator("#tutor-refs .tutor-ref-remove").first.click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 0")
+
+        page.click("#tutor-close")
+        page.wait_for_function("() => document.getElementById('tutor-panel').hidden")
+        page.click("#lesson-back")
+        page.wait_for_selector(".lesson-list-card")
+        page.click("#lesson-exit")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        start_mode(page, "kana2romaji")
+        auto_kana = qdata(page)["kana"]
+        open_tutor(page)
+        page.click("#tutor-auto-ctx-btn")
+        page.wait_for_function(
+            "() => document.getElementById('tutor-auto-ctx-btn').getAttribute('aria-pressed') === 'true'"
+        )
+        page.wait_for_function(
+            "() => document.querySelectorAll('#tutor-auto-boxes .tutor-ctx-box.is-auto').length === 1"
+        )
+        T.check(
+            "is-active" in (page.get_attribute("#tutor-auto-ctx-btn", "class") or ""),
+            "开启自动高亮后按钮高亮显示",
+        )
+        T.eq(page.get_attribute("#tutor-auto-ctx-btn", "aria-pressed"), "true", "开启自动高亮后 aria-pressed=true")
+        T.eq(
+            page.locator("#tutor-auto-boxes .tutor-ctx-tag").inner_text(),
+            "AI 当前上下文 · 题目卡 · " + auto_kana,
+            "自动高亮显示 AI 当前使用的题目卡上下文",
+        )
+        T.check(
+            "AI 当前上下文：题目卡 · " + auto_kana in page.locator("#tutor-ctx-status").inner_text(),
+            "状态栏同步显示 AI 当前上下文",
+        )
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-auto"), element_rect(page, "#question-card")),
+            "自动高亮框与当前题目卡对齐",
+        )
+        click_option(page, qdata(page)["answer"])
+        page.wait_for_selector(".feedback.is-correct")
+        T.eq(page.locator(".feedback.is-correct").count(), 1, "自动高亮不拦截原答题交互")
+        page.click("#next-btn")
+        page.wait_for_function(
+            "(old) => document.getElementById('question-card').dataset.kana !== old", arg=auto_kana
+        )
+        next_kana = qdata(page)["kana"]
+        page.wait_for_function(
+            "(k) => { const el = document.querySelector('#tutor-auto-boxes .tutor-ctx-tag'); return el && el.textContent.indexOf(k) !== -1; }",
+            arg=next_kana,
+        )
+        T.eq(
+            page.locator("#tutor-auto-boxes .tutor-ctx-tag").inner_text(),
+            "AI 当前上下文 · 题目卡 · " + next_kana,
+            "切换下一题后自动高亮标签跟随更新",
+        )
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-auto"), element_rect(page, "#question-card")),
+            "切换下一题后自动高亮框重新对齐",
+        )
+        page.set_viewport_size({"width": 1220, "height": 900})
+        page.wait_for_timeout(180)
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-auto"), element_rect(page, "#question-card")),
+            "resize 后自动高亮框仍与题目卡对齐",
+        )
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.wait_for_timeout(180)
+
+        page.click("#quiz-exit")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        go_view(page, "chart")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        open_modal(page, "h:あ")
+        page.wait_for_function(
+            "() => { const el = document.querySelector('#tutor-auto-boxes .tutor-ctx-tag'); return el && el.textContent.indexOf('假名详情') !== -1 && el.textContent.indexOf('あ') !== -1; }"
+        )
+        T.eq(
+            page.locator("#tutor-auto-boxes .tutor-ctx-tag").inner_text(),
+            "AI 当前上下文 · 假名详情 · あ",
+            "打开假名弹窗时自动高亮当前假名详情",
+        )
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-auto"), element_rect(page, ".modal-card")),
+            "假名详情自动高亮框与弹窗对齐",
+        )
+        page.click("#modal-close")
+        page.wait_for_function("() => document.getElementById('kana-modal').hidden")
+        page.wait_for_function("() => document.querySelectorAll('#tutor-auto-boxes .tutor-ctx-box').length === 0")
+        T.check(
+            "当前没有可高亮的题目、假名或闪卡" in page.locator("#tutor-ctx-status").inner_text(),
+            "没有可高亮上下文时状态栏给出提示",
+        )
+
+        page.click('.nav-btn[data-view="practice"]')
+        page.wait_for_selector("#mode-grid .mode-card")
+        start_mode(page, "flash")
+        page.wait_for_function(
+            "() => { const el = document.querySelector('#tutor-auto-boxes .tutor-ctx-tag'); return el && el.textContent.indexOf('闪卡') !== -1; }"
+        )
+        flash_kana = page.locator(".flash-kana").inner_text().strip()
+        T.eq(
+            page.locator("#tutor-auto-boxes .tutor-ctx-tag").inner_text(),
+            "AI 当前上下文 · 闪卡 · " + flash_kana,
+            "闪卡练习中自动高亮当前闪卡",
+        )
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-auto"), element_rect(page, "#flash-card")),
+            "自动高亮框与闪卡对齐",
+        )
+        page.click("#tutor-auto-ctx-btn")
+        page.wait_for_function(
+            "() => document.getElementById('tutor-auto-ctx-btn').getAttribute('aria-pressed') === 'false'"
+        )
+        T.eq(page.get_attribute("#tutor-auto-ctx-btn", "aria-pressed"), "false", "关闭自动高亮后 aria-pressed=false")
+        T.eq(page.locator("#tutor-auto-boxes .tutor-ctx-box").count(), 0, "关闭自动高亮后清除所有高亮框")
+        T.check("AI 当前上下文" not in page.locator("#tutor-ctx-status").inner_text(), "关闭自动高亮后状态栏移除上下文提示")
+        page.wait_for_timeout(380)
+        T.eq(page.evaluate("window.KanaTutor.getOverlayDebug().autoCount"), 0, "关闭自动高亮后不再生成高亮框")
+
+        external = [
+            url
+            for url in monitor["requests"]
+            if not (url.startswith("http://127.0.0.1:8765/") or url.startswith("data:"))
+        ]
+        T.eq(external, [], "页面框选与高亮不发起额外网络请求")
+        assert_clean(monitor, "AI 助教页面上下文框选与高亮")
+    finally:
+        context.close()
+
+
 def test_tutor_api(browser):
     context, page, monitor = new_context(browser, init_script=TUTOR_FETCH_MOCK)
     try:
@@ -2243,6 +2716,281 @@ def test_tutor_prompt_api(browser):
         assert_clean(monitor3, "AI 助教旧版 Prompt API")
     finally:
         context3.close()
+
+
+def test_tutor_page_context_api(browser):
+    context, page, monitor = new_context(browser, init_script=TUTOR_FETCH_MOCK)
+    try:
+        wait_tutor_ready(page)
+        open_tutor(page)
+        page.click("#tutor-settings-btn")
+        page.wait_for_selector("#tutor-settings:not([hidden])")
+        page.fill("#tutor-base-url", "api.example.test/v1")
+        page.fill("#tutor-api-key", "sk-test-123")
+        page.fill("#tutor-model", "mock-model")
+        page.click("#tutor-save")
+        page.wait_for_function(
+            "() => document.getElementById('tutor-channel').textContent.indexOf('mock-model') !== -1"
+        )
+        page.click("#tutor-settings-btn")
+        page.click("#tutor-close")
+        page.wait_for_function("() => document.getElementById('tutor-panel').hidden")
+        go_practice(page)
+        start_mode(page, "kana2romaji")
+        data = qdata(page)
+        kana = data["kana"]
+        answer = data["answer"]
+        open_tutor(page)
+        page.wait_for_timeout(160)
+
+        page.click("#tutor-pick-btn")
+        page.wait_for_function("() => !document.getElementById('tutor-pick-layer').hidden")
+        qbox = page.locator("#question-card").bounding_box()
+        page.mouse.click(qbox["x"] + qbox["width"] / 2, qbox["y"] + qbox["height"] / 2)
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => document.getElementById('tutor-pick-layer').hidden")
+
+        ask_tutor(page, "这道题怎么读？")
+        call = page.evaluate("() => window.__tutorMock.last")
+        messages = call["body"]["messages"]
+        T.eq([msg["role"] for msg in messages], ["system", "user"], "携带引用时首轮消息仍为 system + user")
+        system_prompt = messages[0]["content"]
+        user_content = messages[1]["content"]
+        T.check("【用户框选的页面引用（1 个，请结合回答）】" in system_prompt, "system 上下文包含页面引用块")
+        T.check("引用 1：题目卡 · " + kana in system_prompt, "system 上下文包含题目卡引用标签")
+        T.check("正确答案：" + answer in system_prompt, "system 上下文包含题目卡正确答案")
+        T.check("7. 当提供了用户框选的页面引用时" in system_prompt, "system 提示要求优先依据框选引用回答")
+        T.check(
+            user_content.startswith("【用户框选的页面引用（1 个，请结合回答）】\n"),
+            "用户消息以页面引用块开头",
+        )
+        T.check(
+            "引用 1：题目卡 · " + kana in user_content
+            and "内容：题干：" in user_content
+            and "正确答案：" + answer in user_content
+            and "关联假名：" in user_content
+            and "「" + kana + "」" in user_content,
+            "用户消息引用块包含题干、答案与关联假名",
+        )
+        T.check(
+            user_content.endswith("【用户问题】\n这道题怎么读？"),
+            "用户消息引用块后保留原始问题",
+        )
+
+        page.evaluate("() => { window.__tutorMock.mode = 'echo'; }")
+        ask_tutor(page, "继续说说")
+        call = page.evaluate("() => window.__tutorMock.last")
+        messages = call["body"]["messages"]
+        T.eq([msg["role"] for msg in messages], ["system", "user", "assistant", "user"], "带引用追问保留完整对话历史")
+        T.check("【用户框选的页面引用（1 个，请结合回答）】" in messages[0]["content"], "追问时 system 仍携带当前引用上下文")
+        T.check(
+            "引用 1：题目卡 · " + kana in messages[-1]["content"]
+            and messages[-1]["content"].endswith("【用户问题】\n继续说说"),
+            "追问时最后一条用户消息再次注入当前引用",
+        )
+        T.eq(messages[1]["content"], "这道题怎么读？", "历史中的用户消息不重复拼接引用块")
+
+        page.locator("#tutor-refs .tutor-ref-remove").click()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 0")
+        page.evaluate("() => { window.__tutorMock.mode = 'ok'; }")
+        ask_tutor(page, "し 和 つ 怎么区分？")
+        call = page.evaluate("() => window.__tutorMock.last")
+        messages = call["body"]["messages"]
+        T.check("【用户框选的页面引用" not in messages[0]["content"], "移除引用后 system 不再携带引用块")
+        T.eq(messages[-1]["content"], "し 和 つ 怎么区分？", "移除引用后用户问题原样发送")
+
+        page.click("#tutor-close")
+        page.wait_for_function("() => document.getElementById('tutor-panel').hidden")
+        page.click("#quiz-exit")
+        page.wait_for_function("() => !document.getElementById('practice-setup').hidden")
+        page.click('.mode-card[data-mode="lesson"]')
+        page.wait_for_selector(".lesson-list-card")
+        page.click('.lesson-card[data-lesson-id="sa-row"]')
+        page.wait_for_selector(".lesson-detail-card")
+        page.wait_for_timeout(220)
+        page.evaluate("() => window.scrollTo(0, 0)")
+        page.wait_for_timeout(100)
+        target_text = page.locator(".lesson-target").inner_text()
+        open_tutor(page)
+        page.click("#tutor-pick-btn")
+        page.wait_for_function("() => !document.getElementById('tutor-pick-layer').hidden")
+        target_box = page.locator(".lesson-target").bounding_box()
+        page.mouse.click(target_box["x"] + target_box["width"] / 2, target_box["y"] + target_box["height"] / 2)
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => document.getElementById('tutor-pick-layer').hidden")
+        ask_tutor(page, "这句话是什么意思？")
+        call = page.evaluate("() => window.__tutorMock.last")
+        messages = call["body"]["messages"]
+        system_prompt = messages[0]["content"]
+        user_content = messages[-1]["content"]
+        T.check(
+            "引用 1：讲解文字 · " in system_prompt and target_text in system_prompt,
+            "完整讲解句子注入 system 上下文",
+        )
+        T.check(
+            "引用 1：讲解文字 · " in user_content and "内容：" + target_text in user_content,
+            "完整讲解句子注入用户消息引用块",
+        )
+        T.check(
+            "关联假名：" in user_content
+            and "「さ」（罗马音 sa" in user_content
+            and "「し」（罗马音 shi" in user_content,
+            "整句引用注入关联假名与罗马音",
+        )
+        T.check(user_content.endswith("【用户问题】\n这句话是什么意思？"), "整句引用后保留原始问题")
+        assert_clean(monitor, "页面引用注入模型请求")
+    finally:
+        context.close()
+
+    context2, page2, monitor2 = new_context(browser, init_script=PROMPT_API_MOCK)
+    try:
+        page2.wait_for_function(
+            "() => document.getElementById('tutor-channel').textContent === '浏览器内置 AI'"
+        )
+        go_practice(page2)
+        start_mode(page2, "kana2romaji")
+        data = qdata(page2)
+        open_tutor(page2)
+        page2.wait_for_timeout(160)
+        page2.click("#tutor-pick-btn")
+        page2.wait_for_function("() => !document.getElementById('tutor-pick-layer').hidden")
+        qbox = page2.locator("#question-card").bounding_box()
+        page2.mouse.click(qbox["x"] + qbox["width"] / 2, qbox["y"] + qbox["height"] / 2)
+        page2.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        page2.keyboard.press("Escape")
+        page2.wait_for_function("() => document.getElementById('tutor-pick-layer').hidden")
+
+        ask_tutor(page2, "这句怎么读？")
+        lm = page2.evaluate("() => window.__lm")
+        system_prompt = lm["lastCreate"]["initialPrompts"][0]["content"]
+        prompt = lm["lastPrompt"]
+        T.check("【用户框选的页面引用（1 个，请结合回答）】" in system_prompt, "Prompt API system 初始提示包含引用块")
+        T.check(
+            "引用 1：题目卡 · " + data["kana"] in system_prompt
+            and "正确答案：" + data["answer"] in system_prompt,
+            "Prompt API system 初始提示包含题目卡与答案",
+        )
+        T.check(
+            "【用户框选的页面引用（1 个，请结合回答）】" in prompt
+            and "引用 1：题目卡 · " + data["kana"] in prompt
+            and "正确答案：" + data["answer"] in prompt,
+            "Prompt API 用户 prompt 注入引用块",
+        )
+        T.check(prompt.endswith("【用户问题】\n这句怎么读？"), "Prompt API 引用块后保留原问题")
+        page2.locator("#tutor-refs .tutor-ref-remove").click()
+        page2.wait_for_function("() => window.KanaTutor.getPageRefs().length === 0")
+        ask_tutor(page2, "し 和 つ 怎么区分？")
+        lm = page2.evaluate("() => window.__lm")
+        T.eq(lm["lastPrompt"], "し 和 つ 怎么区分？", "Prompt API 无引用时 prompt 保持原问题")
+        T.check(
+            "【用户框选的页面引用" not in lm["lastCreate"]["initialPrompts"][0]["content"],
+            "Prompt API 无引用时 system 不含引用块",
+        )
+        external = [
+            url
+            for url in monitor2["requests"]
+            if not (url.startswith("http://127.0.0.1:8765/") or url.startswith("data:"))
+        ]
+        T.eq(external, [], "Prompt API 页面引用不发起网络请求")
+        assert_clean(monitor2, "Prompt API 页面引用")
+    finally:
+        context2.close()
+
+
+def test_tutor_page_context_mobile(browser):
+    context, page, monitor = new_context(
+        browser, viewport={"width": 390, "height": 844}, mobile=True
+    )
+    try:
+        wait_tutor_ready(page)
+        go_practice(page)
+        page.click('.mode-card[data-mode="lesson"]')
+        page.wait_for_selector(".lesson-list-card")
+        page.click('.lesson-card[data-lesson-id="sa-row"]')
+        page.wait_for_selector(".lesson-detail-card")
+        page.wait_for_timeout(300)
+        open_tutor(page)
+        page.wait_for_timeout(300)
+        assert_no_overflow(page, "390px 框选上下文入口")
+        T.check(page.locator("#tutor-pick-btn").is_visible(), "390px 框选上下文入口可见")
+        T.check(page.locator("#tutor-auto-ctx-btn").is_visible(), "390px 高亮 AI 上下文入口可见")
+        T.eq(page.locator("#tutor-pick-btn").inner_text(), "框选上下文", "移动端框选入口文案正确")
+        page.evaluate(
+            """() => {
+              const el = document.querySelector('.lesson-target');
+              window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 110);
+            }"""
+        )
+        page.wait_for_timeout(140)
+        target_box = page.locator(".lesson-target").bounding_box()
+        panel_box = page.locator("#tutor-panel").bounding_box()
+        T.check(
+            target_box is not None
+            and panel_box is not None
+            and target_box["y"] > 60
+            and target_box["y"] + target_box["height"] < panel_box["y"],
+            "390px 将目标句子滚动到面板上方可点选区域",
+        )
+        target_text = page.locator(".lesson-target").inner_text()
+        page.locator("#tutor-pick-btn").tap()
+        page.wait_for_function(
+            "() => !document.getElementById('tutor-pick-layer').hidden && !document.getElementById('tutor-pick-toolbar').hidden"
+        )
+        toolbar = box_rect(page, "#tutor-pick-toolbar")
+        T.check(
+            toolbar is not None and toolbar["x"] >= -1 and toolbar["x"] + toolbar["w"] <= 391,
+            "390px 框选工具栏不超出屏幕",
+        )
+        T.check(toolbar is not None and toolbar["h"] <= 52, "390px 框选工具栏单行显示")
+        assert_no_overflow(page, "390px 进入框选模式")
+        page.touchscreen.tap(
+            target_box["x"] + target_box["width"] / 2, target_box["y"] + target_box["height"] / 2
+        )
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 1")
+        refs = page.evaluate("() => window.KanaTutor.getPageRefs()")
+        T.eq(refs[0]["title"], "讲解文字", "移动端点选句子生成讲解文字引用")
+        T.eq(refs[0]["text"], target_text, "移动端引用保留完整句子")
+        T.eq(page.locator("#tutor-refs .tutor-ref-chip").count(), 1, "移动端显示 1 个引用 chip")
+        T.eq(page.locator(".tutor-ctx-box.is-selected").count(), 1, "移动端显示 1 个选中高亮框")
+        T.check(
+            rect_aligned(box_rect(page, ".tutor-ctx-box.is-selected"), element_rect(page, ".lesson-target")),
+            "移动端选中高亮框与元素对齐",
+        )
+        assert_no_overflow(page, "390px 选中引用后")
+        page.locator("#tutor-pick-cancel").tap()
+        page.wait_for_function(
+            "() => document.getElementById('tutor-pick-layer').hidden && document.getElementById('tutor-pick-toolbar').hidden"
+        )
+        T.eq(page.locator("#tutor-panel").is_hidden(), False, "移动端取消框选后助教面板保持打开")
+        T.eq(page.get_attribute("#tutor-pick-btn", "aria-pressed"), "false", "移动端取消框选后入口状态复位")
+        T.eq(page.locator("#tutor-refs .tutor-ref-chip").count(), 1, "移动端取消框选后引用 chip 保留")
+        T.eq(page.locator(".tutor-ctx-box.is-selected").count(), 1, "移动端取消框选后高亮框保留")
+        assert_no_overflow(page, "390px 取消框选后")
+        page.locator("#tutor-refs .tutor-ref-remove").tap()
+        page.wait_for_function("() => window.KanaTutor.getPageRefs().length === 0")
+        T.eq(page.locator("#tutor-refs").is_hidden(), True, "移动端可删除引用 chip")
+        T.eq(page.locator(".tutor-ctx-box.is-selected").count(), 0, "移动端删除引用后高亮框清除")
+        assert_no_overflow(page, "390px 删除引用后")
+
+        page.set_viewport_size({"width": 360, "height": 780})
+        page.wait_for_timeout(180)
+        assert_no_overflow(page, "360px 框选引用栏")
+        page.locator("#tutor-pick-btn").tap()
+        page.wait_for_function("() => !document.getElementById('tutor-pick-toolbar').hidden")
+        toolbar360 = box_rect(page, "#tutor-pick-toolbar")
+        T.check(
+            toolbar360 is not None and toolbar360["x"] >= -1 and toolbar360["x"] + toolbar360["w"] <= 361,
+            "360px 框选工具栏不超出屏幕",
+        )
+        assert_no_overflow(page, "360px 进入框选模式")
+        page.locator("#tutor-pick-cancel").tap()
+        page.wait_for_function("() => document.getElementById('tutor-pick-toolbar').hidden")
+        assert_no_overflow(page, "360px 退出框选模式")
+        assert_clean(monitor, "移动端页面上下文框选")
+    finally:
+        context.close()
 
 
 def _free_port():
@@ -5635,14 +6383,17 @@ def main():
                 ("提示音开关", test_sound_toggle),
                 ("AI 助教 · 离线答疑与设置", test_tutor_offline),
                 ("AI 助教 · 上下文与快捷提问", test_tutor_context),
+                ("AI 助教 · 页面上下文框选与高亮", test_tutor_page_context),
                 ("AI 助教 · 模拟模型接口", test_tutor_api),
                 ("AI 助教 · 浏览器内置 Prompt API", test_tutor_prompt_api),
+                ("AI 助教 · 页面引用注入模型请求", test_tutor_page_context_api),
                 ("AI 助教 · 本地代理 server.py", test_tutor_proxy),
                 ("AI 助教 · 浏览器语音输入与朗读", test_tutor_voice_io),
                 ("AI 助教 · 语音连续对话", test_tutor_voice_conversation),
                 ("AI 助教 · 语音能力降级", test_tutor_voice_degrade),
                 ("AI 助教 · Gemini Live 模块与音频通路", test_live_module),
                 ("AI 助教 · Gemini Live 面板与字幕", test_live_ui),
+                ("AI 助教 · 移动端框选上下文", test_tutor_page_context_mobile),
                 ("移动端响应式", test_mobile),
                 ("file:// 打开", test_file_protocol),
                 ("零外部依赖", test_offline_assets),

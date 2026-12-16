@@ -179,7 +179,7 @@
 
   <div class="modal" id="kana-modal" hidden>
     <div class="modal-backdrop" data-close-modal></div>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-kana">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-kana" data-tutor-ref="假名详情">
       <button type="button" class="modal-close" id="modal-close" aria-label="关闭">✕</button>
       <span class="modal-tag" id="modal-tag"></span>
       <div class="modal-kana" id="modal-kana"></div>
@@ -339,6 +339,12 @@
         <button type="button" class="tutor-chip" data-ask="零基础先学什么？">零基础先学什么？</button>
         <button type="button" class="tutor-chip" data-ask="我的错题有哪些？">我的错题有哪些？</button>
       </div>
+      <div class="tutor-context-bar" id="tutor-context-bar" aria-label="页面上下文工具">
+        <button type="button" class="tutor-ctx-btn" id="tutor-pick-btn" aria-pressed="false" title="框选页面元素作为引用上下文">框选上下文</button>
+        <button type="button" class="tutor-ctx-btn" id="tutor-auto-ctx-btn" aria-pressed="false" title="高亮 AI 当前使用的页面上下文">高亮 AI 上下文</button>
+        <span class="tutor-ctx-status" id="tutor-ctx-status" role="status" aria-live="polite"></span>
+      </div>
+      <div class="tutor-refs" id="tutor-refs" role="list" aria-label="已引用的页面上下文" hidden></div>
       <form class="tutor-form" id="tutor-form" autocomplete="off">
         <label class="tutor-sr-only" for="tutor-input">向 AI 助教提问</label>
         <button type="button" class="tutor-mic" id="tutor-mic" aria-label="开始语音输入" aria-pressed="false" title="语音输入">
@@ -358,6 +364,20 @@
       <span class="tutor-fab-mark" aria-hidden="true">AI</span>
       <span class="tutor-fab-text">AI助教</span>
     </button>
+  </div>
+
+  <div class="tutor-pick-layer" id="tutor-pick-layer" hidden aria-hidden="true"></div>
+  <div class="tutor-pick-toolbar" id="tutor-pick-toolbar" hidden>
+    <span class="tutor-pick-title" aria-hidden="true">框选上下文</span>
+    <span class="tutor-pick-hint" id="tutor-pick-hint">点击页面元素，或拖拽框选区域</span>
+    <button type="button" class="tutor-pick-cancel" id="tutor-pick-cancel" aria-label="取消框选">取消</button>
+  </div>
+  <div class="tutor-sr-only" id="tutor-pick-live" role="status" aria-live="polite"></div>
+  <div class="tutor-ctx-overlay" id="tutor-ctx-overlay" aria-hidden="true">
+    <div id="tutor-auto-boxes"></div>
+    <div id="tutor-selected-boxes"></div>
+    <div class="tutor-ctx-box tutor-ctx-hover" id="tutor-ctx-hover" hidden><span class="tutor-ctx-tag" id="tutor-ctx-hover-tag"></span></div>
+    <div class="tutor-ctx-box tutor-ctx-drag" id="tutor-ctx-drag" hidden><span class="tutor-ctx-tag tutor-ctx-drag-tag">松开以引用框内元素</span></div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

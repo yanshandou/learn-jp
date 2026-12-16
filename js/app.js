@@ -1082,7 +1082,7 @@
     var state = chartCellState(id, char, cell.r);
     return (
       '<button type="button" class="' + state.className + '" data-id="' + escAttr(id) +
-      '" data-mastery="' + state.mastery + '" aria-label="' + escAttr(state.ariaLabel) + '"' +
+      '" data-mastery="' + state.mastery + '" data-tutor-ref="假名格" aria-label="' + escAttr(state.ariaLabel) + '"' +
       (state.ariaPressed !== null ? ' aria-pressed="' + state.ariaPressed + '"' : '') + '>' +
       '<span class="kana-mastery' + state.masteryClass + '" aria-hidden="true">' + state.mark + '</span>' +
       '<span class="kana-char">' + esc(char) + '</span>' +
@@ -2133,7 +2133,7 @@
       '</div>' +
       '<div class="progress-track"><div class="progress-bar" id="quiz-progress-bar" style="width:0%"></div></div>' +
       '<div class="quiz-meta"><span id="quiz-streak">连对 0</span><span id="quiz-timer">00:00</span><span id="quiz-accuracy">正确率 —</span></div>' +
-      '<div class="question-card" id="question-card">' +
+      '<div class="question-card" id="question-card" data-tutor-ref="题目卡">' +
       '<p class="question-prompt" id="question-prompt"></p>' +
       '<div class="question-main" id="question-main"></div>' +
       '<p class="question-sub" id="question-sub"></p>' +
@@ -2247,7 +2247,7 @@
       .map(function (value, index) {
         return (
           '<button type="button" class="option' + (kind === 'kana' ? ' option--kana' : '') + '" data-value="' +
-          escAttr(value) + '">' +
+          escAttr(value) + '" data-tutor-ref="选项">' +
           '<span class="option-key">' + (index + 1) + '</span>' +
           '<span class="option-value">' + esc(value) + '</span>' +
           '</button>'
@@ -2461,7 +2461,7 @@
 
     $('#feedback-slot').innerHTML =
       '<div class="quiz-footer">' +
-      '<div class="feedback ' + (correct ? 'is-correct' : 'is-wrong') + '" role="status">' +
+      '<div class="feedback ' + (correct ? 'is-correct' : 'is-wrong') + '" role="status" data-tutor-ref="答题反馈">' +
       '<span class="feedback-icon" aria-hidden="true">' + (correct ? '✓' : '✕') + '</span>' +
       '<div><strong>' + (correct ? '答对了！' : '正确答案：' + esc(base)) + '</strong>' +
       '<p>' + esc(detail) + esc(note) + '</p>' + aliases + hintHTML + '</div>' +
@@ -2679,7 +2679,7 @@
       '<div class="flash-status"><span>剩余 <strong>' + flash.queue.length + '</strong> 张</span><span>用时 <b id="flash-timer">00:00</b></span><span>累计掌握 ' + knownTotal + ' / ' + ALL.length + '</span></div>' +
       '<div class="flash-scene">' +
       '<div class="flash-scene-head"><span class="flash-mastery-badge is-' + mastery + '" data-state="' + mastery + '">' + masteryLabel(mastery) + '</span></div>' +
-      '<button type="button" class="flash-card" id="flash-card" data-entry-id="' + escAttr(entry.id) + '" data-mastery="' + mastery + '" aria-label="' + escAttr(entry.char + '，点击翻转查看罗马音') + '">' +
+      '<button type="button" class="flash-card" id="flash-card" data-entry-id="' + escAttr(entry.id) + '" data-mastery="' + mastery + '" data-tutor-ref="闪卡" aria-label="' + escAttr(entry.char + '，点击翻转查看罗马音') + '">' +
       '<span class="flash-face flash-front">' +
       '<span class="flash-kana">' + esc(entry.char) + '</span>' +
       '<span class="flash-hint">点击翻转</span>' +
@@ -2880,7 +2880,7 @@
             : '<span class="memory-romaji">' + esc(card.text) + '</span><span class="memory-kind">罗马音</span>';
         return (
           '<button type="button" class="memory-card" data-index="' + index + '" data-pair="' +
-          escAttr(card.pairId) + '" data-kind="' + card.kind + '" aria-label="第 ' + (index + 1) +
+          escAttr(card.pairId) + '" data-kind="' + card.kind + '" data-tutor-ref="翻牌卡片" aria-label="第 ' + (index + 1) +
           ' 张卡，背面朝上">' +
           '<span class="memory-card-inner">' +
           '<span class="memory-face memory-back"><span class="memory-back-mark">かな</span></span>' +
@@ -2905,7 +2905,7 @@
       '<span>错误 <b id="memory-errors">' + memory.errors + '</b></span>' +
       '<span>已配对 <b id="memory-pairs">' + memory.matched + '</b> / ' + level.pairs + '</span>' +
       '</div>' +
-      '<div class="memory-board" id="memory-board" style="--cols:' + level.cols + '">' + cardsHTML + '</div>' +
+      '<div class="memory-board" id="memory-board" data-tutor-ref="翻牌板" style="--cols:' + level.cols + '">' + cardsHTML + '</div>' +
       '<p class="memory-tip">翻开两张，把假名和罗马音配成一对；配对成功会锁定，配错会自动翻回。</p>' +
       '</div></div>';
   }
@@ -3127,7 +3127,7 @@
       .map(function (tile) {
         return (
           '<button type="button" class="build-tile' + (tile.used ? ' is-used' : '') + '" data-tile="' + tile.id +
-          '" data-text="' + escAttr(tile.text) + '"' + (tile.used || solved ? ' disabled' : '') + '>' +
+          '" data-text="' + escAttr(tile.text) + '" data-tutor-ref="词块"' + (tile.used || solved ? ' disabled' : '') + '>' +
           esc(tile.text) + '</button>'
         );
       })
@@ -3135,7 +3135,7 @@
     var feedbackHTML = '';
     if (build.feedback) {
       feedbackHTML =
-        '<div class="build-feedback ' + (build.feedback.type === 'correct' ? 'is-correct' : 'is-wrong') + '" role="status">' +
+        '<div class="build-feedback ' + (build.feedback.type === 'correct' ? 'is-correct' : 'is-wrong') + '" role="status" data-tutor-ref="答题反馈">' +
         '<strong>' + esc(build.feedback.title) + '</strong>' +
         '<p>' + esc(build.feedback.text) + '</p>' +
         (build.feedback.tip ? '<p class="feedback-hint">' + esc(build.feedback.tip) + '</p>' : '') +
@@ -3157,7 +3157,7 @@
       '<span>一次拼对 <b id="build-attempts">' + build.firstTry + '</b> / ' + total + '</span>' +
       '<span>本题已错 <b id="build-wrong">' + build.wrongAttempts + '</b></span>' +
       '</div>' +
-      '<div class="build-target" id="build-target" data-word-index="' + build.index +
+      '<div class="build-target" id="build-target" data-tutor-ref="假名拼合" data-word-index="' + build.index +
       '" data-kana="' + escAttr(word.kana) + '" data-romaji="' + escAttr(word.romaji) +
       '" data-chunks="' + escAttr(word.chunks.join('|')) + '">' +
       '<span class="build-target-label">目标读音</span>' +
@@ -3444,7 +3444,7 @@
       var done = !!(info && info.done);
       var cellsCount = lessonCells(lesson).length;
       return (
-        '<button type="button" class="lesson-card" data-lesson-id="' + escAttr(lesson.id) + '">' +
+        '<button type="button" class="lesson-card" data-lesson-id="' + escAttr(lesson.id) + '" data-tutor-ref="微课">' +
         '<span class="lesson-card-label">' + esc(lesson.label) + '</span>' +
         '<span class="lesson-card-title">' + esc(lesson.title) + '</span>' +
         '<span class="lesson-card-meta">' + cellsCount + ' 组假名 · ' + lesson.pitfalls.length + ' 个易错点</span>' +
@@ -3623,7 +3623,7 @@
       '<span id="lesson-quiz-counter">第 ' + (l.qIndex + 1) + ' / ' + l.questions.length + ' 题</span>' +
       '<span id="lesson-quiz-score">答对 ' + l.score + ' 题</span>' +
       '</div>' +
-      '<div class="lesson-question" id="lesson-question" data-entry-id="' + escAttr(entry.id) +
+      '<div class="lesson-question" id="lesson-question" data-tutor-ref="微课小测" data-entry-id="' + escAttr(entry.id) +
       '" data-ask="' + ask + '" data-answer="' + escAttr(isKana ? entry.char : entry.romaji) +
       '" data-kana="' + escAttr(entry.char) + '" data-romaji="' + escAttr(entry.romaji) + '">' +
       '<p class="question-prompt">' + prompt + '</p>' +
@@ -3669,7 +3669,7 @@
     var hint = scriptHint ? scriptHint + ' ' + confusable : confusable;
     var last = l.qIndex >= l.questions.length - 1;
     slot.innerHTML =
-      '<div class="feedback ' + (correct ? 'is-correct' : 'is-wrong') + '" role="status">' +
+      '<div class="feedback ' + (correct ? 'is-correct' : 'is-wrong') + '" role="status" data-tutor-ref="答题反馈">' +
       '<span class="feedback-icon" aria-hidden="true">' + (correct ? '✓' : '✕') + '</span>' +
       '<div><strong>' + (correct ? '答对了！' : '正确答案：' + esc(base)) + '</strong>' +
       '<p>' + esc(detail) + '</p>' +
@@ -4376,6 +4376,41 @@
         finished: !!app.memory.finished
       };
     }
+    var build = null;
+    if (app.practiceScreen === 'build' && app.build && app.build.words && app.build.words[app.build.index] && !app.build.finished) {
+      var buildWord = app.build.words[app.build.index];
+      build = {
+        index: app.build.index + 1,
+        total: app.build.words.length,
+        kana: buildWord.kana,
+        romaji: buildWord.romaji,
+        meaning: buildWord.meaning,
+        chunks: buildWord.chunks.slice(),
+        solved: !!app.build.currentSolved
+      };
+    }
+    var lesson = null;
+    if (app.practiceScreen === 'lesson' && app.lesson && app.lesson.lesson) {
+      var lessonState = app.lesson;
+      var lessonQ = !lessonState.finished && lessonState.questions && lessonState.questions[lessonState.qIndex];
+      lesson = {
+        title: lessonState.lesson.title,
+        label: lessonState.lesson.label,
+        index: lessonState.qIndex + 1,
+        total: lessonState.questions ? lessonState.questions.length : 0,
+        score: lessonState.score,
+        finished: !!lessonState.finished,
+        ask: lessonQ ? lessonQ.ask : '',
+        entry: lessonQ && lessonQ.entry ? {
+          char: lessonQ.entry.char,
+          romaji: lessonQ.entry.romaji,
+          script: lessonQ.entry.script,
+          type: lessonQ.entry.type,
+          row: lessonQ.entry.row,
+          note: lessonQ.entry.note || ''
+        } : null
+      };
+    }
     var modalEntry = null;
     if (app.currentEntry) {
       modalEntry = {
@@ -4393,6 +4428,8 @@
       quiz: currentQuestion,
       flash: flash,
       memory: memory,
+      build: build,
+      lesson: lesson,
       modalEntry: modalEntry,
       wrongItems: wrongItems.slice(0, 5).map(function (item) {
         return {
