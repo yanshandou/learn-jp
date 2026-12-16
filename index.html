@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f3ea">
+  <meta name="description" content="面向中文学习者的五十音入门练习：完整平假名、片假名、浊音、半浊音与拗音，点击即可听音，含听音辨假名、罗马音配对与闪卡练习，进度保存在本机。">
+  <title>かな帖 · 五十音入门</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#chart" data-nav="chart" aria-label="かな帖，五十音入门">
+        <span class="brand-mark" aria-hidden="true">あ</span>
+        <span class="brand-text">
+          <strong>かな帖</strong>
+          <small>五十音入门</small>
+        </span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <button type="button" class="nav-btn is-active" data-view="chart">五十音图</button>
+        <button type="button" class="nav-btn" data-view="practice">练习</button>
+        <button type="button" class="nav-btn" data-view="progress">学习记录</button>
+        <button type="button" class="nav-sound" id="sound-toggle" aria-pressed="true" aria-label="提示音开关" title="提示音：开">
+          <span class="nav-sound-icon" aria-hidden="true">♪</span>
+          <span class="nav-sound-label">提示音</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="site-main">
+    <section class="view" id="view-chart">
+      <div class="container hero">
+        <div class="hero-copy">
+          <p class="eyebrow">HIRAGANA · KATAKANA</p>
+          <h1>五十音，<br><em>从这里开始。</em></h1>
+          <p class="hero-lede">点开任意假名，查看罗马音、听日语发音。一张干净的五十音图，配上即时反馈的小练习，把日语的第一课学扎实。</p>
+          <div class="hero-stats">
+            <div><strong>46</strong><span>清音</span></div>
+            <div><strong>25</strong><span>浊音 · 半浊音</span></div>
+            <div><strong>33</strong><span>拗音</span></div>
+          </div>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="hero-disc"></div>
+          <span class="hero-hira">あ</span>
+          <span class="hero-kata">ア</span>
+          <span class="hero-seal">かな帖</span>
+        </div>
+      </div>
+
+      <div class="container">
+        <div class="panel chart-panel">
+          <div class="panel-head chart-head">
+            <div>
+              <h2>五十音图</h2>
+              <p class="panel-sub">点击假名查看罗马音并播放发音</p>
+            </div>
+            <div class="chart-controls">
+              <div class="segmented" id="chart-script" role="group" aria-label="切换假名类型">
+                <button type="button" data-script="hira" class="is-active">平假名</button>
+                <button type="button" data-script="kata">片假名</button>
+              </div>
+              <button type="button" class="mask-toggle" id="chart-mask-toggle" aria-pressed="false">
+                <span class="mask-toggle-dot" aria-hidden="true"></span>
+                <span id="chart-mask-toggle-text">打码自测</span>
+              </button>
+            </div>
+          </div>
+          <div class="mask-tools" id="chart-mask-tools" hidden>
+            <span class="mask-hint" id="chart-mask-hint">罗马音已盖住：点假名揭晓，再点收回</span>
+            <div class="mask-actions">
+              <button type="button" class="btn btn-soft btn-xs" id="chart-reveal-all">全部揭晓</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="chart-mask-all">全部盖回</button>
+            </div>
+          </div>
+          <div id="chart-sections" class="chart-sections"></div>
+          <p class="speech-note" id="speech-note">
+            <span class="note-dot" aria-hidden="true"></span>
+            发音使用浏览器内置的日语语音合成（ja-JP），无需联网；音色与可用性取决于设备语音包。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-practice" hidden>
+      <div class="container">
+        <div class="page-head" id="practice-head">
+          <p class="eyebrow">PRACTICE</p>
+          <h1>练习场</h1>
+          <p>先选好范围，再挑一种练法。每题都有即时反馈，答错的假名会自动收进错题本；答对后自动移出。</p>
+        </div>
+
+        <div id="practice-setup">
+          <div class="panel settings-card">
+            <div class="setting-group">
+              <span class="setting-label">假名</span>
+              <div class="chips" id="pref-script" role="group" aria-label="练习假名类型">
+                <button type="button" data-value="hira">平假名</button>
+                <button type="button" data-value="kata">片假名</button>
+                <button type="button" data-value="mixed">混合</button>
+              </div>
+            </div>
+            <div class="setting-group">
+              <span class="setting-label">范围</span>
+              <div class="chips" id="pref-scope" role="group" aria-label="练习范围">
+                <button type="button" data-value="seion">清音</button>
+                <button type="button" data-value="dakuon">浊音 · 半浊音</button>
+                <button type="button" data-value="yoon">拗音</button>
+                <button type="button" data-value="all">全部</button>
+              </div>
+            </div>
+            <div class="setting-group">
+              <span class="setting-label">题量</span>
+              <div class="chips" id="pref-count" role="group" aria-label="每轮题量">
+                <button type="button" data-value="10">10 题</button>
+                <button type="button" data-value="20">20 题</button>
+              </div>
+            </div>
+            <div class="setting-group">
+              <span class="setting-label">翻牌难度</span>
+              <div class="chips" id="pref-memory" role="group" aria-label="翻牌难度">
+                <button type="button" data-value="4x3">4 × 3</button>
+                <button type="button" data-value="5x4">5 × 4</button>
+                <button type="button" data-value="6x4">6 × 4</button>
+              </div>
+            </div>
+            <p class="setting-summary" id="setting-summary"></p>
+          </div>
+
+          <div class="mode-grid" id="mode-grid"></div>
+
+          <div class="panel wrong-banner" id="wrong-banner" hidden>
+            <div>
+              <strong>错题本</strong>
+              <span id="wrong-banner-text"></span>
+            </div>
+            <button type="button" class="btn btn-soft" id="start-wrong">练习错题</button>
+          </div>
+
+          <div class="panel wrong-banner review-banner" id="review-banner" hidden>
+            <div>
+              <strong>复习队列</strong>
+              <span id="review-banner-text"></span>
+            </div>
+            <button type="button" class="btn btn-soft" id="start-review">复习待复习</button>
+          </div>
+        </div>
+
+        <div id="quiz-screen" hidden></div>
+        <div id="flash-screen" hidden></div>
+        <div id="memory-screen" hidden></div>
+        <div id="build-screen" hidden></div>
+        <div id="lesson-screen" hidden></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-progress" hidden>
+      <div class="container">
+        <div class="page-head">
+          <p class="eyebrow">YOUR PROGRESS</p>
+          <h1>学习记录</h1>
+          <p>数据只保存在当前浏览器里，不会上传。换设备或清理浏览器数据后，记录会重新开始。</p>
+        </div>
+        <div id="progress-content"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>かな帖 · 五十音入门</span>
+      <span>纯静态 · 零依赖 · 进度保存在本机</span>
+    </div>
+  </footer>
+
+  <div class="modal" id="kana-modal" hidden>
+    <div class="modal-backdrop" data-close-modal></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-kana">
+      <button type="button" class="modal-close" id="modal-close" aria-label="关闭">✕</button>
+      <span class="modal-tag" id="modal-tag"></span>
+      <div class="modal-kana" id="modal-kana"></div>
+      <div class="modal-romaji" id="modal-romaji"></div>
+      <p class="modal-note" id="modal-note"></p>
+      <button type="button" class="btn btn-primary modal-play" id="modal-play">
+        <span class="btn-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>
+        </span>
+        播放发音
+      </button>
+      <p class="modal-hint" id="modal-hint"></p>
+      <div class="speak-lab" id="speak-lab">
+        <div class="speak-lab-head">
+          <strong>跟读评分</strong>
+          <span>参考分</span>
+        </div>
+        <p class="speak-lab-desc" id="speak-lab-desc">录下读音，与标准读音比对</p>
+        <div class="speak-actions">
+          <button type="button" class="btn btn-soft" id="record-start">开始录音</button>
+          <button type="button" class="btn btn-ghost" id="record-stop" hidden>停止录音</button>
+          <button type="button" class="btn btn-ghost" id="record-play" hidden>回放录音</button>
+        </div>
+        <div class="speak-result" id="speak-result" hidden>
+          <strong id="speak-score">--</strong>
+          <span>参考分</span>
+          <p id="speak-transcript"></p>
+        </div>
+        <p class="speak-status" id="record-status" aria-live="polite"></p>
+        <p class="speak-privacy">参考分由浏览器语音识别估算，仅供自评；录音回放仅在本机处理。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="tutor" id="tutor-root">
+    <section class="tutor-panel" id="tutor-panel" role="dialog" aria-label="AI 助教" hidden>
+      <header class="tutor-head">
+        <div class="tutor-head-title">
+          <strong>AI 助教</strong>
+          <span class="tutor-channel" id="tutor-channel">内置基础答疑</span>
+        </div>
+        <div class="tutor-head-actions">
+          <button type="button" class="tutor-head-btn tutor-live-entry" id="tutor-live-btn" aria-pressed="false" title="Gemini Live 实时语音对话">Live 语音</button>
+          <button type="button" class="tutor-head-btn" id="tutor-settings-btn" aria-expanded="false" aria-controls="tutor-settings">设置</button>
+          <button type="button" class="tutor-head-btn" id="tutor-clear">清空</button>
+          <button type="button" class="tutor-head-icon" id="tutor-close" aria-label="关闭 AI 助教">✕</button>
+        </div>
+      </header>
+      <div class="tutor-voicebar" id="tutor-voicebar" aria-label="语音交流控制">
+        <div class="tutor-voice-row">
+          <label class="tutor-switch" for="tutor-voice-mode">
+            <input type="checkbox" id="tutor-voice-mode">
+            <span>语音对话</span>
+          </label>
+          <label class="tutor-switch" for="tutor-auto-speak">
+            <input type="checkbox" id="tutor-auto-speak">
+            <span>自动朗读</span>
+          </label>
+          <label class="tutor-voice-lang" for="tutor-recognize-lang">
+            <span>识别</span>
+            <select id="tutor-recognize-lang" aria-label="语音识别语言">
+              <option value="zh-CN">中文</option>
+              <option value="ja-JP">日语</option>
+            </select>
+          </label>
+        </div>
+        <div class="tutor-voice-row">
+          <label class="tutor-voice-pick" for="tutor-voice-select">
+            <span>朗读语音</span>
+            <select id="tutor-voice-select" aria-label="朗读语音">
+              <option value="">自动选择（中文优先）</option>
+            </select>
+          </label>
+          <button type="button" class="tutor-voice-action" id="tutor-voice-cancel" hidden>取消</button>
+          <button type="button" class="tutor-voice-action" id="tutor-voice-retry" hidden>重试</button>
+        </div>
+        <span class="tutor-voice-status" id="tutor-voice-status" role="status" aria-live="polite"></span>
+        <p class="tutor-voice-hint" id="tutor-voice-hint" hidden></p>
+      </div>
+      <div class="tutor-settings" id="tutor-settings" hidden>
+        <div class="tutor-settings-head">
+          <strong>模型接口设置</strong>
+          <span>OpenAI 兼容 · 仅保存在本机浏览器</span>
+        </div>
+        <label class="tutor-field" for="tutor-base-url">
+          <span>Base URL</span>
+          <input type="text" id="tutor-base-url" placeholder="例如 api.openai.com/v1 或 /api/chat" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="tutor-field" for="tutor-api-key">
+          <span>API Key</span>
+          <input type="password" id="tutor-api-key" placeholder="sk-...（本地服务可留空）" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="tutor-field" for="tutor-model">
+          <span>模型名</span>
+          <input type="text" id="tutor-model" placeholder="例如 gpt-4o-mini" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="tutor-settings-note">设置只保存在本机浏览器（localStorage），不会上传到其他服务器。浏览器直连若遇跨域限制，可运行 <code>python3 server.py</code> 使用本地代理，Base URL 填 <code>/api/chat</code>；未配置时使用内置基础答疑。</p>
+        <div class="tutor-settings-divider"></div>
+        <div class="tutor-settings-head">
+          <strong>Live 实时语音（Gemini）</strong>
+          <span>仅保存在本机浏览器</span>
+        </div>
+        <label class="tutor-field" for="tutor-live-key">
+          <span>Gemini API Key</span>
+          <input type="password" id="tutor-live-key" placeholder="AIza...（仅保存在本机浏览器）" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="tutor-field" for="tutor-live-model">
+          <span>Live 模型名</span>
+          <input type="text" id="tutor-live-model" placeholder="例如 gemini-2.5-flash-native-audio-preview-09-2025" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="tutor-field" for="tutor-live-voice">
+          <span>音色</span>
+          <select id="tutor-live-voice">
+            <option value="Zephyr">Zephyr（默认）</option>
+            <option value="Puck">Puck</option>
+            <option value="Charon">Charon</option>
+            <option value="Kore">Kore</option>
+            <option value="Fenrir">Fenrir</option>
+            <option value="Aoede">Aoede</option>
+            <option value="Leda">Leda</option>
+            <option value="Orus">Orus</option>
+          </select>
+        </label>
+        <p class="tutor-settings-note">Live 语音由浏览器直连 Gemini Live 接口，API Key 仍只保存在本机浏览器 localStorage；模型名与音色以 Google 官方当前可用列表为准，可自行修改。需通过 localhost 或 HTTPS 打开并允许麦克风权限。</p>
+        <div class="tutor-settings-actions">
+          <button type="button" class="btn btn-primary tutor-btn-sm" id="tutor-save">保存设置</button>
+          <button type="button" class="btn btn-soft tutor-btn-sm" id="tutor-test">测试连接</button>
+          <button type="button" class="btn btn-ghost tutor-btn-sm" id="tutor-clear-config">清除配置</button>
+        </div>
+        <p class="tutor-settings-status" id="tutor-settings-status" aria-live="polite"></p>
+      </div>
+      <section class="tutor-live" id="tutor-live" hidden aria-label="Gemini Live 实时语音对话">
+        <div class="tutor-live-head">
+          <span class="tutor-live-status" id="tutor-live-status" role="status" aria-live="polite">未连接</span>
+          <span class="tutor-live-model" id="tutor-live-model-label"></span>
+        </div>
+        <div class="tutor-live-stage">
+          <div class="tutor-live-orb" id="tutor-live-orb" aria-hidden="true"><span>あ</span></div>
+          <p class="tutor-live-tip" id="tutor-live-tip">点击「开始 Live 对话」，全程用语音提问，AI 会用语音回答。</p>
+        </div>
+        <div class="tutor-live-transcripts" id="tutor-live-transcripts" role="log" aria-live="polite">
+          <p class="tutor-live-empty" id="tutor-live-empty">进入 Live 语音后直接说话，双方字幕会显示在这里。</p>
+        </div>
+        <div class="tutor-live-error" id="tutor-live-error" role="alert" hidden></div>
+        <div class="tutor-live-actions">
+          <button type="button" class="btn btn-primary tutor-btn-sm" id="tutor-live-start">开始 Live 对话</button>
+          <button type="button" class="btn btn-soft tutor-btn-sm" id="tutor-live-stop" hidden>结束对话</button>
+          <button type="button" class="btn btn-ghost tutor-btn-sm" id="tutor-live-close">返回文字聊天</button>
+        </div>
+        <p class="tutor-live-note">实时语音由你配置的 Gemini Live 接口处理；字幕仅作记录，AI 可能出错，仅供参考。</p>
+      </section>
+      <div class="tutor-messages" id="tutor-messages" role="log" aria-live="polite"></div>
+      <div class="tutor-chips" id="tutor-chips" aria-label="快捷提问">
+        <button type="button" class="tutor-chip" data-ask="し 和 つ 怎么区分？">し 和 つ 怎么区分？</button>
+        <button type="button" class="tutor-chip" data-ask="怎么记片假名？">怎么记片假名？</button>
+        <button type="button" class="tutor-chip" data-ask="浊音有什么规律？">浊音有什么规律？</button>
+        <button type="button" class="tutor-chip" data-ask="零基础先学什么？">零基础先学什么？</button>
+        <button type="button" class="tutor-chip" data-ask="我的错题有哪些？">我的错题有哪些？</button>
+      </div>
+      <form class="tutor-form" id="tutor-form" autocomplete="off">
+        <label class="tutor-sr-only" for="tutor-input">向 AI 助教提问</label>
+        <button type="button" class="tutor-mic" id="tutor-mic" aria-label="开始语音输入" aria-pressed="false" title="语音输入">
+          <svg class="tutor-mic-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
+            <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Z" fill="none" stroke="currentColor" stroke-width="2"></path>
+            <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+          </svg>
+          <span class="tutor-mic-stop" aria-hidden="true"></span>
+          <span class="tutor-sr-only">语音输入</span>
+        </button>
+        <textarea id="tutor-input" rows="1" maxlength="500" placeholder="问点五十音的问题…"></textarea>
+        <button type="submit" class="btn btn-primary tutor-send" id="tutor-send">发送</button>
+      </form>
+      <p class="tutor-footnote">AI 可能出错，仅供参考 · 对话仅保存在本机浏览器</p>
+    </section>
+    <button type="button" class="tutor-fab" id="tutor-toggle" aria-controls="tutor-panel" aria-expanded="false">
+      <span class="tutor-fab-mark" aria-hidden="true">AI</span>
+      <span class="tutor-fab-text">AI助教</span>
+    </button>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript">这个页面需要 JavaScript 才能显示五十音图与练习，请在浏览器中启用 JavaScript。</div>
+  </noscript>
+
+  <script src="js/data.js"></script>
+  <script src="js/score.js"></script>
+  <script src="js/live.js"></script>
+  <script src="js/tutor.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

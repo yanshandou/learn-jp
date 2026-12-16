@@ -1,0 +1,4556 @@
+(function () {
+  'use strict';
+
+  var KANA = window.KANA;
+  var ALL = KANA.entries;
+  var BY_ID = KANA.byId;
+  var STORE_KEY = 'kanacho:v1';
+
+  var SCRIPT_LABEL = { hira: '平假名', kata: '片假名', mixed: '混合' };
+  var TYPE_LABEL = { seion: '清音', dakuon: '浊音 · 半浊音', yoon: '拗音' };
+
+  var ICON = {
+    back:
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+    speaker:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>',
+    speakerSmall:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/></svg>'
+  };
+
+  var MODES = {
+    kana2romaji: {
+      label: '看假名选罗马音',
+      desc: '看到假名，从四个罗马音中选出正确读音。',
+      icon: 'あ',
+      tone: 'accent'
+    },
+    listening: {
+      label: '听发音选假名',
+      desc: '听日语发音，辨认对应假名；自动跳过同音项，避免歧义。',
+      icon: ICON.speaker,
+      tone: 'indigo'
+    },
+    romaji2kana: {
+      label: '看罗马音选假名',
+      desc: '根据罗马音找到对应假名，反向巩固字形记忆。',
+      icon: 'a',
+      tone: 'green'
+    },
+    flash: {
+      label: '闪卡记忆',
+      desc: '翻开卡片自评，不熟的假名会自动放到队尾再来一次。',
+      icon: '札',
+      tone: 'gold'
+    },
+    memory: {
+      label: '配对翻牌',
+      desc: '翻开两张卡，把假名和罗马音配成一对；步数越少越快。',
+      icon: '牌',
+      tone: 'gold'
+    },
+    mix: {
+      label: '混合挑战',
+      desc: '看假名、听发音、看罗马音三种题型随机穿插，练得更活。',
+      icon: '混',
+      tone: 'indigo'
+    },
+    'dict-kana2romaji': {
+      label: '看假名打罗马音',
+      desc: '看到假名，用键盘输入罗马音；支持 shi / si 等常见写法。',
+      icon: '⌨',
+      tone: 'green'
+    },
+    'dict-romaji2kana': {
+      label: '看罗马音打假名',
+      desc: '看到罗马音，敲出对应假名；全角半角、空白与标点会自动归一化。',
+      icon: '✎',
+      tone: 'accent'
+    },
+    build: {
+      label: '假名拼合',
+      desc: '点击词块拼出目标读音，注意小假名、促音和浊点；答案槽可撤回。',
+      icon: '拼',
+      tone: 'gold'
+    },
+    lesson: {
+      label: '单行微课',
+      desc: '按行或类别上一节短课：今日目标、拆音说明、易错点、2 分钟小测与明日复习。',
+      icon: '課',
+      tone: 'indigo'
+    }
+  };
+
+  var MEMORY_LEVELS = {
+    '4x3': { key: '4x3', label: '4 × 3', cols: 4, pairs: 6 },
+    '5x4': { key: '5x4', label: '5 × 4', cols: 5, pairs: 10 },
+    '6x4': { key: '6x4', label: '6 × 4', cols: 6, pairs: 12 }
+  };
+
+  var CATEGORY_ORDER = [
+    'kana2romaji',
+    'listening',
+    'romaji2kana',
+    'dict-kana2romaji',
+    'dict-romaji2kana',
+    'mix',
+    'flash',
+    'memory:4x3',
+    'memory:5x4',
+    'memory:6x4',
+    'build',
+    'lesson',
+    'review'
+  ];
+
+  var ROMAJI_ALIASES = {
+    shi: ['si'],
+    chi: ['ti'],
+    tsu: ['tu'],
+    fu: ['hu'],
+    ji: ['zi', 'di'],
+    zu: ['du'],
+    wo: ['o'],
+    n: ['nn'],
+    sha: ['sya'],
+    shu: ['syu'],
+    sho: ['syo'],
+    cha: ['tya', 'cya'],
+    chu: ['tyu', 'cyu'],
+    cho: ['tyo', 'cyo'],
+    ja: ['zya', 'jya'],
+    ju: ['zyu', 'jyu'],
+    jo: ['zyo', 'jyo']
+  };
+
+  var CONFUSABLE = {
+    'シ': 'シ / ツ 易混：シ 两点偏左，长撇从左下向右上挑；ツ 两点偏上，长撇从右上向左下撇。',
+    'ツ': 'ツ / シ 易混：ツ 两点偏上，长撇从右上向左下撇；シ 两点偏左，长撇向右上挑。',
+    'ソ': 'ソ / ン 易混：ソ 的长撇从右上向左下落；ン 的长撇从左下向右上挑。',
+    'ン': 'ン / ソ 易混：ン 的长撇从左下向右上挑；ソ 的长撇从右上向左下落。',
+    'し': 'し / つ 易混：し 竖弯后向右上挑；つ 是横弧从左向右下收。',
+    'つ': 'つ / し 易混：つ 开口朝左下；し 是竖弯向右上挑。',
+    'ぬ': 'ぬ / め 易混：ぬ 结尾绕一个小圈；め 交叉后直接收笔，没有圈。',
+    'め': 'め / ぬ 易混：め 没有结尾小圈；ぬ 结尾多一个小圈。',
+    'ね': 'ね / れ / わ 易混：ね 结尾绕圈；れ 结尾向右上挑；わ 右边圆弧收笔。',
+    'れ': 'れ / ね / わ 易混：れ 结尾向右上挑；ね 结尾绕圈；わ 右边圆弧收笔。',
+    'わ': 'わ / ね / れ 易混：わ 右边圆弧收笔；ね 结尾绕圈；れ 结尾向右上挑。',
+    'る': 'る / ろ 易混：る 比 ろ 多一个结尾小圈；ろ 收笔直接结束。',
+    'ろ': 'ろ / る 易混：ろ 没有结尾小圈；る 结尾多一个圈。',
+    'ほ': 'ほ / は 易混：ほ 比 は 右上多一横。',
+    'は': 'は / ほ 易混：は 右边两笔；ほ 右上多一横。',
+    'じ': 'じ / ぢ 易混：两者都读 ji，常用 じ；ぢ 多用于同音连读等少数词。',
+    'ぢ': 'ぢ / じ 易混：两者都读 ji；现代日语中 ぢ 较少使用。',
+    'ず': 'ず / づ 易混：两者都读 zu，常用 ず；づ 多出现在复合词连浊中。',
+    'づ': 'づ / ず 易混：两者都读 zu；现代日语中 づ 较少使用。'
+  };
+
+  var BUILD_WORDS = [
+    { kana: 'きょう', romaji: 'kyou', meaning: '今天', chunks: ['きょ', 'う'], distractors: ['き', 'よ', 'きゅ', 'お'], tip: 'きょ 中的 ょ 要写小号（拗音），后面接 う 拉长 o 音。' },
+    { kana: 'がっこう', romaji: 'gakkou', meaning: '学校', chunks: ['が', 'っ', 'こ', 'う'], distractors: ['か', 'つ', 'ご', 'お'], tip: 'が 带浊点；中间的小 っ 是促音，占一拍；こう 的 こ 不带浊点。' },
+    { kana: 'きって', romaji: 'kitte', meaning: '邮票', chunks: ['き', 'っ', 'て'], distractors: ['ぎ', 'つ', 'で', 'け'], tip: '小 っ 是促音，读的时候停顿一拍；て 不带浊点。' },
+    { kana: 'しゅみ', romaji: 'shumi', meaning: '爱好', chunks: ['しゅ', 'み'], distractors: ['し', 'ゆ', 'しょ', 'め'], tip: 'しゅ 是 し + 小写 ゅ 的拗音，不要拆成大写 し + ゆ。' },
+    { kana: 'おちゃ', romaji: 'ocha', meaning: '茶', chunks: ['お', 'ちゃ'], distractors: ['あ', 'ち', 'や', 'ちょ'], tip: 'ちゃ 是 ち + 小写 ゃ；不要写成大写 や 或 ちょ。' },
+    { kana: 'しゃしん', romaji: 'shashin', meaning: '照片', chunks: ['しゃ', 'しん'], distractors: ['し', 'や', 'しょ', 'あ'], tip: 'しゃ 用 し + 小写 ゃ；しん 是 し + ん 拨音。' },
+    { kana: 'りょこう', romaji: 'ryokou', meaning: '旅行', chunks: ['りょ', 'こ', 'う'], distractors: ['り', 'よ', 'りゅ', 'ご', 'お'], tip: 'りょ 用 り + 小写 ょ；こう 的 こ 不加浊点，う 不写成 お。' },
+    { kana: 'まっちゃ', romaji: 'matcha', meaning: '抹茶', chunks: ['ま', 'っ', 'ちゃ'], distractors: ['つ', 'あ', 'ち', 'や'], tip: 'ま + 小 っ（促音）+ ちゃ（ち + 小 ゃ）。' },
+    { kana: 'でんしゃ', romaji: 'densha', meaning: '电车', chunks: ['で', 'ん', 'しゃ'], distractors: ['て', 'め', 'し', 'や'], tip: 'で 带浊点；しゃ 用 し + 小写 ゃ；ん 是拨音。' },
+    { kana: 'がくせい', romaji: 'gakusei', meaning: '学生', chunks: ['が', 'く', 'せ', 'い'], distractors: ['か', 'ぐ', 'ぜ', 'え'], tip: 'が 带浊点；せ 不带浊点；结尾是 い 不是 え。' },
+    { kana: 'にほん', romaji: 'nihon', meaning: '日本', chunks: ['に', 'ほ', 'ん'], distractors: ['り', 'ぼ', 'ぽ', 'の'], tip: 'ほ 不带浊点或半浊点；ん 是拨音。' },
+    { kana: 'おいしい', romaji: 'oishii', meaning: '好吃', chunks: ['お', 'い', 'し', 'い'], distractors: ['あ', 'う', 'ひ', 'せ'], tip: 'おいしい 有两个 い；し 读 shi，不要写成 ひ。' }
+  ];
+
+  var LESSONS = [
+    {
+      id: 'a-row',
+      label: 'あ行',
+      title: 'あ行 · あいうえお',
+      target: '认读 あ行 5 个假名，看到平假名或片假名都能说出对应罗马音。',
+      rows: [{ type: 'seion', label: 'あ行' }],
+      points: [
+        'あ行按 a · i · u · e · o 的顺序排列，是五十音的第一行。',
+        '平假名来自汉字草书，片假名来自汉字偏旁；先记读音，再把两种字形对应起来。'
+      ],
+      pitfalls: [
+        { chars: 'あ / お', text: 'あ 中间一横贯穿、下部回环；お 的右上有一点，横画较短。' },
+        { chars: 'ア / オ', text: '片假名 ア 是折线向右下弯；オ 有一横一撇，多一短竖。' }
+      ],
+      review: '明天遮住罗马音，按 a · i · u · e · o 的顺序读出 あ行，再默写 あ 与 お。'
+    },
+    {
+      id: 'ka-row',
+      label: 'か行',
+      title: 'か行 · かきくけこ',
+      target: '掌握 か行 5 个假名的读音，记住 か行 加浊点变成 が行。',
+      rows: [{ type: 'seion', label: 'か行' }],
+      points: [
+        'か行的辅音是 k，依次读 ka / ki / ku / ke / ko。',
+        '在 か行假名右上角加浊点 ゛，就得到浊音 が・ぎ・ぐ・げ・ご。'
+      ],
+      pitfalls: [
+        { chars: 'か / が', text: 'が 是 か 加浊点 ゛；不要漏写或把两点写成一圈。' },
+        { chars: 'き / さ', text: 'き 的最后一笔带弧度，さ 中间有竖钩，两种平假名不要混。' }
+      ],
+      review: '明天先读一遍 か行，再写出 か 加浊点后的 が行 5 个假名。'
+    },
+    {
+      id: 'sa-row',
+      label: 'さ行',
+      title: 'さ行 · さしすせそ',
+      target: '认读 さ行 5 个假名，重点记住 し 读 shi 而不是 si。',
+      rows: [{ type: 'seion', label: 'さ行' }],
+      points: [
+        'さ行的辅音是 s，依次读 sa / shi / su / se / so。',
+        'し 的罗马音写作 shi，也常见 si 写法；す 读 su，双唇放松，不要撅嘴。'
+      ],
+      pitfalls: [
+        { chars: 'シ / ツ', text: 'シ 的两点偏左，长撇从左下向右上挑；ツ 的两点偏上，长撇从右上向左下撇。' },
+        { chars: 'ソ / ン', text: 'ソ 的长撇从右上向左下落；ン 的长撇从左下向右上挑，起笔更靠下。' },
+        { chars: 'し / つ', text: 'し 竖弯后向右上挑；つ 是横弧从左向右下收。' }
+      ],
+      review: '明天遮住罗马音读 さ行，并对照 シ / ツ、ソ / ン 的笔画方向。'
+    },
+    {
+      id: 'ta-row',
+      label: 'た行',
+      title: 'た行 · たちつてと',
+      target: '认读 た行 5 个假名，记住 ち 读 chi、つ 读 tsu。',
+      rows: [{ type: 'seion', label: 'た行' }],
+      points: [
+        'た行的辅音是 t，依次读 ta / chi / tsu / te / to。',
+        'ち 写作 chi 或 ti，つ 写作 tsu 或 tu；小写的 っ 是促音，不单独读成一个音节。'
+      ],
+      pitfalls: [
+        { chars: 'ツ / シ', text: 'ツ 两点在上、长撇向左下；シ 两点在左、长撇向右上。' },
+        { chars: 'っ / つ', text: 'っ 是促音，字号明显更小并占一拍停顿；つ 是普通大小的假名。' },
+        { chars: 'ち / て', text: 'ち 上部一横加竖弯；て 是一笔横折后向下回弯，不要连写。' }
+      ],
+      review: '明天读 た行 时特别区分 ち / つ，并写出 っ 与 つ 的大小差别。'
+    },
+    {
+      id: 'na-row',
+      label: 'な行',
+      title: 'な行 · なにぬねの',
+      target: '认读 な行 5 个假名，分清 ぬ / め 与 ね / れ / わ。',
+      rows: [{ type: 'seion', label: 'な行' }],
+      points: [
+        'な行的辅音是 n，依次读 na / ni / nu / ne / no。',
+        'ぬ 和 め 结构相近，ね・れ・わ 右半部分相似，要抓住收笔差别。'
+      ],
+      pitfalls: [
+        { chars: 'ぬ / め', text: 'ぬ 结尾绕一个小圈；め 交叉后直接收笔，没有圈。' },
+        { chars: 'ね / れ / わ', text: 'ね 结尾绕圈；れ 结尾向右上挑；わ 右边圆弧收笔。' }
+      ],
+      review: '明天把 ぬ・め・ね・れ・わ 放在一起临写，边写边说结尾收笔方向。'
+    },
+    {
+      id: 'ha-row',
+      label: 'は行',
+      title: 'は行 · はひふへほ',
+      target: '认读 は行 5 个假名，掌握 ふ 的读音和 は行 的浊音、半浊音。',
+      rows: [{ type: 'seion', label: 'は行' }],
+      points: [
+        'は行的辅音是 h，依次读 ha / hi / fu / he / ho。',
+        'ふ 写作 fu 也接受 hu 写法，发音介于 hu 与 fu 之间；は行加 ゛ 成 ば行，加 ゜ 成 ぱ行。'
+      ],
+      pitfalls: [
+        { chars: 'は / ほ', text: 'ほ 比 は 右上多一横；は 的右边只有两笔。' },
+        { chars: 'ば / ぱ / は', text: 'は 加两点 ゛ 是 ば（b），加一个小圈 ゜ 是 ぱ（p）。' },
+        { chars: 'へ / ヘ', text: '平假名 へ 与片假名 ヘ 形状几乎一样，注意通过上下文区分。' }
+      ],
+      review: '明天读 は行 并默写 は・ば・ぱ 三种浊音变化。'
+    },
+    {
+      id: 'ma-row',
+      label: 'ま行',
+      title: 'ま行 · まみむめも',
+      target: '认读 ま行 5 个假名，注意 め 与 ぬ 的字形区别。',
+      rows: [{ type: 'seion', label: 'ま行' }],
+      points: [
+        'ま行的辅音是 m，依次读 ma / mi / mu / me / mo。',
+        'ま 上横较短、下横较长；め 与 ぬ 只差结尾是否带圈。'
+      ],
+      pitfalls: [
+        { chars: 'ぬ / め', text: 'め 没有结尾小圈；ぬ 的最后一笔会绕出一个圈。' },
+        { chars: 'ま / も', text: 'ま 有两横，も 有一横加下部回环；も 读 mo，ま 读 ma。' }
+      ],
+      review: '明天遮住罗马音读 ま行，再单独写 め 和 ぬ 各三遍。'
+    },
+    {
+      id: 'ya-row',
+      label: 'や行',
+      title: 'や行 · やゆよ',
+      target: '认读 や行 3 个假名，并认识小写 ゃ・ゅ・ょ 的拗音作用。',
+      rows: [{ type: 'seion', label: 'や行' }],
+      points: [
+        'や行只有 や / ゆ / よ 三个假名，分别读 ya / yu / yo，没有 い段和 え段。',
+        '小写 ゃ・ゅ・ょ 接在 い段假名后构成拗音，如 きゃ（kya）、しゅ（shu）、ちょ（cho）。'
+      ],
+      pitfalls: [
+        { chars: 'や / ゆ', text: 'や 右边有一撇；ゆ 中间是竖弯，整体更圆。' },
+        { chars: 'ゃ / や', text: '拗音里的 ゃ 明显更小，要和普通大小的 や 区分。' }
+      ],
+      review: '明天读一遍 や・ゆ・よ，再各写一个带小 ゃ・ゅ・ょ 的拗音词。'
+    },
+    {
+      id: 'ra-row',
+      label: 'ら行',
+      title: 'ら行 · らりるれろ',
+      target: '认读 ら行 5 个假名，分清 る / ろ 以及 ね / れ / わ。',
+      rows: [{ type: 'seion', label: 'ら行' }],
+      points: [
+        'ら行的辅音是 r，依次读 ra / ri / ru / re / ro；日语 r 音接近汉语的 l，舌尖轻弹。',
+        'る 和 ろ 上半部分相同，区别在结尾：る 多一个小圈。'
+      ],
+      pitfalls: [
+        { chars: 'る / ろ', text: 'る 比 ろ 多一个结尾小圈；ろ 收笔直接结束。' },
+        { chars: 'ね / れ / わ', text: 'ね 结尾绕圈；れ 结尾向右上挑；わ 右边是圆弧，三者不要混写。' }
+      ],
+      review: '明天读 ら行 并默写 る 和 ろ，再和 ね・れ・わ 对比一遍。'
+    },
+    {
+      id: 'wa-row',
+      label: 'わ行・拨音',
+      title: 'わ行与拨音 · わをん',
+      target: '认读 わ / を / ん，知道 を 的读音和 ん 的拨音性质。',
+      rows: [{ type: 'seion', label: 'わ行' }, { type: 'seion', label: '拨音' }],
+      points: [
+        'わ行只有 わ（wa）和 を（wo）；を 通常读作 o，多用作助词。',
+        'ん 是拨音，罗马音写作 n（也接受 nn），不单独构成音节，读音随前后文变化。',
+        '片假名 ン 与 ソ 形近，要注意长撇方向。'
+      ],
+      pitfalls: [
+        { chars: 'を / お', text: 'を 和 お 都读 o；を 只用于助词，输入罗马音时可写 wo 或 o。' },
+        { chars: 'ソ / ン', text: 'ソ 的长撇自上而下；ン 的长撇自下而上挑，ン 是拨音。' },
+        { chars: 'ね / れ / わ', text: 'わ 右边圆弧收笔；ね 结尾绕圈；れ 结尾向右上挑。' }
+      ],
+      review: '明天用 を 造一个短句，再把 わ・を・ん 各读三遍。'
+    },
+    {
+      id: 'dakuon',
+      label: '浊音・半浊音',
+      title: '浊音与半浊音 · がざだばぱ',
+      target: '掌握浊音 20 个、半浊音 5 个，共 25 个假名的读音规律。',
+      rows: [
+        { type: 'dakuon', label: 'が行' },
+        { type: 'dakuon', label: 'ざ行' },
+        { type: 'dakuon', label: 'だ行' },
+        { type: 'dakuon', label: 'ば行' },
+        { type: 'dakuon', label: 'ぱ行' }
+      ],
+      points: [
+        '清音右上加浊点 ゛ 得到浊音：か→が、さ→ざ、た→だ、は→ば；は行加半浊点 ゜ 得到 ぱ行。',
+        'ざ行与だ行的 じ / ぢ 都读 ji，ず / づ 都读 zu，现代日语中 ぢ / づ 较少使用。'
+      ],
+      pitfalls: [
+        { chars: 'じ / ぢ', text: 'じ 和 ぢ 都读 ji；常用 じ，只有同音连读等少数词用 ぢ。' },
+        { chars: 'ず / づ', text: 'ず 和 づ 都读 zu；常用 ず，づ 多出现在复合词连浊中。' },
+        { chars: 'ば / ぱ / は', text: 'は行加两点是 ば行（b），加一个小圈是 ぱ行（p），不加符号是 は行（h）。' }
+      ],
+      review: '明天按 が・ざ・だ・ば・ぱ 五行顺序读一遍，再默写 じ / ぢ 与 ず / づ 的同音关系。'
+    },
+    {
+      id: 'yoon',
+      label: '拗音',
+      title: '拗音 · きゃしゅちょ',
+      target: '认识拗音：い段假名加小写 ゃ・ゅ・ょ，共 33 个。',
+      rows: [
+        { type: 'yoon', label: 'き' },
+        { type: 'yoon', label: 'し' },
+        { type: 'yoon', label: 'ち' },
+        { type: 'yoon', label: 'に' },
+        { type: 'yoon', label: 'ひ' },
+        { type: 'yoon', label: 'み' },
+        { type: 'yoon', label: 'り' },
+        { type: 'yoon', label: 'ぎ' },
+        { type: 'yoon', label: 'じ' },
+        { type: 'yoon', label: 'び' },
+        { type: 'yoon', label: 'ぴ' }
+      ],
+      points: [
+        '拗音由「い段假名 + 小写 ゃ / ゅ / ょ」组成，如 きゃ（kya）、しゅ（shu）、ちょ（cho），整体读一拍。',
+        '拗音里的 ゃ・ゅ・ょ 要写小，和普通大小的 や・ゆ・よ 区分开。'
+      ],
+      pitfalls: [
+        { chars: 'きゃ / きや', text: 'きゃ 中的 ゃ 是小写拗音，读一拍 kya；きや 是大写 や，读两拍 ki-ya。' },
+        { chars: 'しゃ / しや', text: 'しゃ 读 sha，是拗音；しや 读 shi-ya，是两个音节。' },
+        { chars: 'ちゃ / ちや', text: 'ちゃ 读 cha（拗音）；ちや 是大写 や，读 chi-ya。' }
+      ],
+      review: '明天挑 5 个拗音写下来并注罗马音，再和对应的大写 や行假名对比。'
+    }
+  ];
+
+  var LESSON_BY_ID = Object.create(null);
+  LESSONS.forEach(function (lesson) {
+    LESSON_BY_ID[lesson.id] = lesson;
+  });
+
+  var PAIR_BY_CHAR = Object.create(null);
+  Object.keys(KANA.rows).forEach(function (type) {
+    KANA.rows[type].forEach(function (row) {
+      (row.cells || []).forEach(function (cell) {
+        if (!cell) return;
+        PAIR_BY_CHAR[cell.h] = cell.k;
+        PAIR_BY_CHAR[cell.k] = cell.h;
+      });
+    });
+  });
+
+  var app = {
+    view: 'chart',
+    practiceScreen: 'setup',
+    quiz: null,
+    flash: null,
+    memory: null,
+    build: null,
+    lesson: null,
+    chartRevealed: {},
+    currentEntry: null,
+    lastFocus: null,
+    toastTimer: null,
+    speechWarned: false,
+    timer: null,
+    speechLab: null,
+    leaderboardFilter: 'all',
+    audioCtx: null
+  };
+
+  var speechSupported =
+    typeof window.speechSynthesis !== 'undefined' &&
+    typeof window.SpeechSynthesisUtterance !== 'undefined';
+  var jaVoice = null;
+  var voicesHooked = false;
+  var SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  var canRecord =
+    typeof navigator.mediaDevices !== 'undefined' &&
+    typeof navigator.mediaDevices.getUserMedia === 'function' &&
+    typeof window.MediaRecorder !== 'undefined';
+  var recordingSecure = location.protocol !== 'file:' && window.isSecureContext !== false;
+
+  var store = loadStore();
+
+  function $(selector, root) {
+    return (root || document).querySelector(selector);
+  }
+
+  function $$(selector, root) {
+    return Array.prototype.slice.call((root || document).querySelectorAll(selector));
+  }
+
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return {
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+      }[ch];
+    });
+  }
+
+  function escAttr(value) {
+    return esc(value).replace(/`/g, '&#96;');
+  }
+
+  function num(value) {
+    var n = Number(value);
+    return isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  function defaultStore() {
+    return {
+      stats: {
+        total: 0,
+        correct: 0,
+        bestStreak: 0,
+        sessions: 0,
+        byMode: {}
+      },
+      wrong: {},
+      known: {},
+      mastery: {},
+      reviewQueue: [],
+      lessons: {},
+      records: [],
+      recent: {},
+      prefs: {
+        chartScript: 'hira',
+        practiceScript: 'hira',
+        scope: 'seion',
+        count: 10,
+        memoryLevel: '4x3',
+        chartMask: false,
+        sound: true
+      }
+    };
+  }
+
+  function loadStore() {
+    var fresh = defaultStore();
+    try {
+      var raw = window.localStorage.getItem(STORE_KEY);
+      if (!raw) return fresh;
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return fresh;
+
+      var stats = parsed.stats && typeof parsed.stats === 'object' ? parsed.stats : {};
+      fresh.stats.total = num(stats.total);
+      fresh.stats.correct = Math.min(num(stats.correct), fresh.stats.total);
+      fresh.stats.bestStreak = num(stats.bestStreak);
+      fresh.stats.sessions = num(stats.sessions);
+
+      if (stats.byMode && typeof stats.byMode === 'object') {
+        Object.keys(stats.byMode).forEach(function (key) {
+          var item = stats.byMode[key];
+          if (!item || typeof item !== 'object') return;
+          fresh.stats.byMode[key] = {
+            answered: num(item.answered),
+            correct: Math.min(num(item.correct), num(item.answered)),
+            sessions: num(item.sessions),
+            bestAccuracy: Math.min(100, num(item.bestAccuracy))
+          };
+        });
+      }
+
+      if (parsed.wrong && typeof parsed.wrong === 'object') {
+        Object.keys(parsed.wrong).forEach(function (id) {
+          var info = parsed.wrong[id];
+          if (!BY_ID[id] || !info || typeof info !== 'object') return;
+          fresh.wrong[id] = {
+            count: Math.max(1, num(info.count)),
+            at: num(info.at)
+          };
+        });
+      }
+
+      if (parsed.known && typeof parsed.known === 'object') {
+        Object.keys(parsed.known).forEach(function (id) {
+          if (BY_ID[id] && parsed.known[id]) fresh.known[id] = true;
+        });
+      }
+
+      if (parsed.mastery && typeof parsed.mastery === 'object') {
+        Object.keys(parsed.mastery).forEach(function (id) {
+          var state = parsed.mastery[id];
+          if (!BY_ID[id]) return;
+          if (state === 'known' || state === 'review') fresh.mastery[id] = state;
+        });
+      }
+      Object.keys(fresh.known).forEach(function (id) {
+        if (!fresh.mastery[id]) fresh.mastery[id] = 'known';
+      });
+      Object.keys(fresh.mastery).forEach(function (id) {
+        if (fresh.mastery[id] === 'known') fresh.known[id] = true;
+        else delete fresh.known[id];
+      });
+      var seenReview = Object.create(null);
+      if (Array.isArray(parsed.reviewQueue)) {
+        parsed.reviewQueue.forEach(function (id) {
+          if (typeof id !== 'string' || !BY_ID[id] || seenReview[id]) return;
+          if (fresh.mastery[id] === 'known') return;
+          seenReview[id] = true;
+          fresh.reviewQueue.push(id);
+          if (!fresh.mastery[id]) fresh.mastery[id] = 'review';
+        });
+      }
+      Object.keys(fresh.mastery).forEach(function (id) {
+        if (fresh.mastery[id] === 'review' && !seenReview[id]) {
+          seenReview[id] = true;
+          fresh.reviewQueue.push(id);
+        }
+      });
+
+      if (parsed.lessons && typeof parsed.lessons === 'object') {
+        Object.keys(parsed.lessons).forEach(function (id) {
+          var info = parsed.lessons[id];
+          if (!LESSON_BY_ID[id] || !info || typeof info !== 'object') return;
+          fresh.lessons[id] = {
+            done: !!info.done,
+            score: num(info.score),
+            total: num(info.total),
+            at: num(info.at)
+          };
+        });
+      }
+
+      if (Array.isArray(parsed.records)) {
+        parsed.records.slice(-300).forEach(function (item) {
+          if (!item || typeof item !== 'object') return;
+          if (CATEGORY_ORDER.indexOf(item.category) === -1) return;
+          var timeMs = num(item.timeMs);
+          if (!timeMs) return;
+          fresh.records.push({
+            id: String(item.id || 'r:' + timeMs + ':' + fresh.records.length),
+            category: item.category,
+            timeMs: timeMs,
+            accuracy: Math.min(100, num(item.accuracy)),
+            date: typeof item.date === 'string' ? item.date : new Date().toISOString(),
+            detail: typeof item.detail === 'string' ? item.detail.slice(0, 120) : '',
+            newRecord: !!item.newRecord
+          });
+        });
+      }
+
+      if (parsed.recent && typeof parsed.recent === 'object') {
+        Object.keys(parsed.recent).forEach(function (key) {
+          if (!Array.isArray(parsed.recent[key])) return;
+          fresh.recent[key] = parsed.recent[key]
+            .filter(function (id) {
+              return typeof id === 'string' && !!BY_ID[id];
+            })
+            .slice(0, 80);
+        });
+      }
+
+      var prefs = parsed.prefs || {};
+      if (prefs.chartScript === 'kata') fresh.prefs.chartScript = 'kata';
+      if (['hira', 'kata', 'mixed'].indexOf(prefs.practiceScript) !== -1) {
+        fresh.prefs.practiceScript = prefs.practiceScript;
+      }
+      if (['seion', 'dakuon', 'yoon', 'all'].indexOf(prefs.scope) !== -1) {
+        fresh.prefs.scope = prefs.scope;
+      }
+      if (prefs.count === 20) fresh.prefs.count = 20;
+      if (MEMORY_LEVELS[prefs.memoryLevel]) fresh.prefs.memoryLevel = prefs.memoryLevel;
+      if (prefs.chartMask === true) fresh.prefs.chartMask = true;
+      if (prefs.sound === false) fresh.prefs.sound = false;
+      return fresh;
+    } catch (err) {
+      return fresh;
+    }
+  }
+
+  function saveStore() {
+    try {
+      window.localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    } catch (err) {
+      if (!app.storageWarned) {
+        app.storageWarned = true;
+        toast('浏览器存储不可用，本次进度不会保存');
+      }
+    }
+  }
+
+  function shuffle(list) {
+    var copy = list.slice();
+    for (var i = copy.length - 1; i > 0; i -= 1) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    return copy;
+  }
+
+  function getMastery(id) {
+    if (store.mastery[id] === 'known' || store.mastery[id] === 'review') {
+      return store.mastery[id];
+    }
+    return store.known[id] ? 'known' : 'none';
+  }
+
+  function removeFromReviewQueue(id) {
+    var index = store.reviewQueue.indexOf(id);
+    while (index !== -1) {
+      store.reviewQueue.splice(index, 1);
+      index = store.reviewQueue.indexOf(id);
+    }
+  }
+
+  function setMastery(id, state) {
+    if (!BY_ID[id]) return;
+    if (state === 'known') {
+      store.mastery[id] = 'known';
+      store.known[id] = true;
+      removeFromReviewQueue(id);
+    } else if (state === 'review') {
+      store.mastery[id] = 'review';
+      delete store.known[id];
+      if (store.reviewQueue.indexOf(id) === -1) store.reviewQueue.push(id);
+    } else {
+      delete store.mastery[id];
+      delete store.known[id];
+      removeFromReviewQueue(id);
+    }
+  }
+
+  function countKnown() {
+    return ALL.reduce(function (total, entry) {
+      return total + (getMastery(entry.id) === 'known' ? 1 : 0);
+    }, 0);
+  }
+
+  function countReview() {
+    return ALL.reduce(function (total, entry) {
+      return total + (getMastery(entry.id) === 'review' ? 1 : 0);
+    }, 0);
+  }
+
+  function masteryLabel(state) {
+    if (state === 'known') return '已掌握';
+    if (state === 'review') return '待复习';
+    return '未评';
+  }
+
+  function normalizeRomaji(raw) {
+    var text = String(raw == null ? '' : raw);
+    if (text.normalize) text = text.normalize('NFKC');
+    return text.toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function normalizeKana(raw) {
+    var text = String(raw == null ? '' : raw);
+    if (text.normalize) text = text.normalize('NFKC');
+    return text.replace(/[^\u3040-\u309f\u30a0-\u30ff\u30fc]/g, '');
+  }
+
+  function acceptedRomaji(entry) {
+    var canonical = normalizeRomaji(entry.romaji);
+    var list = [canonical];
+    (ROMAJI_ALIASES[entry.romaji] || []).forEach(function (alias) {
+      var normalized = normalizeRomaji(alias);
+      if (normalized && list.indexOf(normalized) === -1) list.push(normalized);
+    });
+    return list;
+  }
+
+  function checkDictation(entry, ask, raw) {
+    if (!entry) return false;
+    if (ask === 'dict-romaji2kana') {
+      var kana = normalizeKana(raw);
+      return !!kana && kana === entry.char;
+    }
+    var romaji = normalizeRomaji(raw);
+    return !!romaji && acceptedRomaji(entry).indexOf(romaji) !== -1;
+  }
+
+  function getConfusableHint(entry) {
+    if (!entry) return '';
+    return CONFUSABLE[entry.char] || '';
+  }
+
+  function shortAnalysis(entry) {
+    if (!entry) return '';
+    var hint = getConfusableHint(entry);
+    if (hint) return hint;
+    if (entry.note) return entry.note;
+    return (
+      entry.char + ' 读作 ' + entry.romaji + '（' + SCRIPT_LABEL[entry.script] + ' · ' + entry.row +
+      '），可结合行顺序记忆。'
+    );
+  }
+
+  function playTone(kind) {
+    if (!store.prefs.sound) return;
+    try {
+      var Ctor = window.AudioContext || window.webkitAudioContext;
+      if (!Ctor) return;
+      if (!app.audioCtx) app.audioCtx = new Ctor();
+      var ctx = app.audioCtx;
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        var resumed = ctx.resume();
+        if (resumed && typeof resumed.catch === 'function') resumed.catch(function () {});
+      }
+      var now = ctx.currentTime;
+      var notes =
+        kind === 'wrong'
+          ? [220, 180]
+          : kind === 'finish'
+            ? [523.25, 659.25, 783.99]
+            : kind === 'tick'
+              ? [660]
+              : [659.25, 880];
+      notes.forEach(function (freq, index) {
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = kind === 'wrong' ? 'triangle' : 'sine';
+        osc.frequency.value = freq;
+        var start = now + index * 0.09;
+        var duration = kind === 'wrong' ? 0.12 : 0.11;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.05, start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + duration + 0.02);
+      });
+    } catch (err) {
+      /* 音频不可用时静默降级 */
+    }
+  }
+
+  function updateSoundUI() {
+    var button = $('#sound-toggle');
+    if (!button) return;
+    var on = store.prefs.sound !== false;
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    button.classList.toggle('is-off', !on);
+    button.title = on ? '提示音：开' : '提示音：关';
+  }
+
+  function toggleSound() {
+    store.prefs.sound = store.prefs.sound === false;
+    saveStore();
+    updateSoundUI();
+    if (store.prefs.sound) playTone('tick');
+    toast(store.prefs.sound ? '提示音已开启' : '提示音已关闭');
+  }
+
+  function stampTextFor(accuracy) {
+    if (accuracy >= 100) return '全对';
+    if (accuracy >= 80) return '优秀';
+    if (accuracy >= 60) return '合格';
+    return '加油';
+  }
+
+  function stampMarkup(accuracy, extraClass) {
+    var text = stampTextFor(accuracy);
+    return (
+      '<div class="result-stamp' + (extraClass ? ' ' + extraClass : '') + '" aria-hidden="true" data-stamp="' +
+      escAttr(text) + '"><span>' + esc(text) + '</span></div>'
+    );
+  }
+
+  function getWrongItems() {
+    return Object.keys(store.wrong)
+      .map(function (id) {
+        var entry = BY_ID[id];
+        if (!entry) return null;
+        var info = store.wrong[id] || {};
+        return {
+          entry: entry,
+          count: Math.max(1, num(info.count)),
+          at: num(info.at)
+        };
+      })
+      .filter(Boolean)
+      .sort(function (a, b) {
+        return b.count - a.count || b.at - a.at;
+      });
+  }
+
+  function pad2(value) {
+    return value < 10 ? '0' + value : String(value);
+  }
+
+  function formatDuration(ms) {
+    var total = Math.max(0, Math.round(ms / 1000));
+    var minutes = Math.floor(total / 60);
+    var seconds = total % 60;
+    if (minutes >= 60) {
+      return pad2(Math.floor(minutes / 60)) + ':' + pad2(minutes % 60) + ':' + pad2(seconds);
+    }
+    return pad2(minutes) + ':' + pad2(seconds);
+  }
+
+  function formatRecordDate(iso) {
+    var date = new Date(iso);
+    if (!isFinite(date.getTime())) return '—';
+    return (
+      date.getFullYear() +
+      '-' +
+      pad2(date.getMonth() + 1) +
+      '-' +
+      pad2(date.getDate()) +
+      ' ' +
+      pad2(date.getHours()) +
+      ':' +
+      pad2(date.getMinutes())
+    );
+  }
+
+  function updateTimerLabels() {
+    if (!app.timer) return;
+    var text = formatDuration(Date.now() - app.timer.startedAt);
+    ['quiz-timer', 'flash-timer', 'memory-timer', 'build-timer', 'lesson-timer'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = text;
+    });
+  }
+
+  function startTimer(startedAt) {
+    stopTimer();
+    app.timer = {
+      startedAt: startedAt || Date.now(),
+      id: window.setInterval(updateTimerLabels, 250)
+    };
+    updateTimerLabels();
+  }
+
+  function stopTimer() {
+    if (app.timer) {
+      window.clearInterval(app.timer.id);
+      app.timer = null;
+    }
+  }
+
+  function categoryLabel(category) {
+    if (category.indexOf('memory:') === 0) {
+      var level = MEMORY_LEVELS[category.slice(7)];
+      return level ? '配对翻牌 ' + level.label : '配对翻牌';
+    }
+    if (category === 'review') return '错题重练';
+    return MODES[category] ? MODES[category].label : category;
+  }
+
+  function sortRecords(list) {
+    return list.slice().sort(function (a, b) {
+      return a.timeMs - b.timeMs || b.accuracy - a.accuracy || (a.date < b.date ? 1 : -1);
+    });
+  }
+
+  function addRecord(category, info) {
+    var timeMs = Math.max(1, Math.round(num(info.timeMs)));
+    var accuracy = Math.max(0, Math.min(100, Math.round(num(info.accuracy))));
+    var sameCategory = store.records.filter(function (record) {
+      return record.category === category;
+    });
+    var best = sameCategory.length
+      ? Math.min.apply(
+          null,
+          sameCategory.map(function (record) {
+            return record.timeMs;
+          })
+        )
+      : Infinity;
+    var isNewRecord = timeMs < best;
+    if (isNewRecord) {
+      sameCategory.forEach(function (record) {
+        record.newRecord = false;
+      });
+    }
+    var record = {
+      id: category + ':' + Date.now() + ':' + Math.random().toString(36).slice(2, 7),
+      category: category,
+      timeMs: timeMs,
+      accuracy: accuracy,
+      date: new Date().toISOString(),
+      detail: String(info.detail || '').slice(0, 120),
+      newRecord: isNewRecord
+    };
+    store.records.push(record);
+    if (store.records.length > 300) store.records = store.records.slice(-300);
+    saveStore();
+    return record;
+  }
+
+  function uniqueByRomaji(pool) {
+    var seen = Object.create(null);
+    return pool.filter(function (entry) {
+      if (seen[entry.romaji]) return false;
+      seen[entry.romaji] = true;
+      return true;
+    });
+  }
+
+  function pickFresh(pool, total, key) {
+    var recent = key && store.recent[key] ? store.recent[key] : [];
+    var fresh = [];
+    var stale = [];
+    pool.forEach(function (entry) {
+      if (recent.indexOf(entry.id) === -1) fresh.push(entry);
+      else stale.push(entry);
+    });
+    var picked = shuffle(fresh).concat(shuffle(stale)).slice(0, total);
+    if (key) {
+      var merged = picked
+        .map(function (entry) {
+          return entry.id;
+        })
+        .concat(recent);
+      var seen = Object.create(null);
+      store.recent[key] = merged
+        .filter(function (id) {
+          if (seen[id]) return false;
+          seen[id] = true;
+          return true;
+        })
+        .slice(0, 80);
+      saveStore();
+    }
+    return picked;
+  }
+
+  function toggleActive(selector, value) {
+    $$(selector + ' button[data-value]').forEach(function (button) {
+      button.classList.toggle('is-active', button.dataset.value === value);
+    });
+  }
+
+  function toast(message) {
+    var el = $('#toast');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.add('is-show');
+    window.clearTimeout(app.toastTimer);
+    app.toastTimer = window.setTimeout(function () {
+      el.classList.remove('is-show');
+    }, 2600);
+  }
+
+  function scrollToScreen(selector) {
+    var el = $(selector);
+    if (!el) return;
+    var header = $('.site-header');
+    var offset = header ? header.getBoundingClientRect().height + 14 : 88;
+    var top = el.getBoundingClientRect().top + window.pageYOffset - offset;
+    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }
+
+  /* ---------------- View switching ---------------- */
+
+  function switchView(view, noScroll) {
+    app.view = view;
+    $$('.nav-btn').forEach(function (button) {
+      var active = button.dataset.view === view;
+      button.classList.toggle('is-active', active);
+      if (active) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
+    $$('.view').forEach(function (panel) {
+      panel.hidden = panel.id !== 'view-' + view;
+    });
+
+    if (view === 'chart') {
+      renderChart();
+    }
+    if (view === 'practice') {
+      renderPracticeSettings();
+      syncPracticeScreen();
+    }
+    if (view === 'progress') {
+      renderProgress();
+    }
+    if (!noScroll) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  function syncPracticeScreen() {
+    var head = $('#practice-head');
+    var setup = $('#practice-setup');
+    var quiz = $('#quiz-screen');
+    var flash = $('#flash-screen');
+    var memory = $('#memory-screen');
+    var build = $('#build-screen');
+    var lesson = $('#lesson-screen');
+    if (head) head.hidden = app.practiceScreen !== 'setup';
+    if (setup) setup.hidden = app.practiceScreen !== 'setup';
+    if (quiz) quiz.hidden = app.practiceScreen !== 'quiz' && app.practiceScreen !== 'result';
+    if (flash) flash.hidden = app.practiceScreen !== 'flash';
+    if (memory) memory.hidden = app.practiceScreen !== 'memory';
+    if (build) build.hidden = app.practiceScreen !== 'build';
+    if (lesson) lesson.hidden = app.practiceScreen !== 'lesson';
+  }
+
+  /* ---------------- Chart ---------------- */
+
+  function chartMaskActive() {
+    return !!store.prefs.chartMask;
+  }
+
+  function chartCellState(id, char, romaji) {
+    var mastery = getMastery(id);
+    var masteryClass = mastery === 'known' ? ' is-known' : mastery === 'review' ? ' is-review' : '';
+    var masterySuffix =
+      mastery === 'known' ? '，已掌握' : mastery === 'review' ? '，待复习' : '';
+    var masked = chartMaskActive();
+    var revealed = masked && !!app.chartRevealed[id];
+    var className = 'kana-cell';
+    var ariaLabel;
+    if (masked) {
+      className += revealed ? ' is-revealed' : ' is-masked';
+      ariaLabel = revealed
+        ? char + '，罗马音 ' + romaji + '，点击盖回' + masterySuffix
+        : char + '，罗马音已遮盖，点击揭晓' + masterySuffix;
+    } else {
+      ariaLabel = char + '，罗马音 ' + romaji + '，点击查看' + masterySuffix;
+    }
+    return {
+      className: className + masteryClass,
+      masteryClass: masteryClass,
+      ariaLabel: ariaLabel,
+      ariaPressed: masked ? (revealed ? 'true' : 'false') : null,
+      mastery: mastery,
+      mark: mastery === 'known' ? '✓' : mastery === 'review' ? '↻' : ''
+    };
+  }
+
+  function chartCellButton(id, char, cell) {
+    var state = chartCellState(id, char, cell.r);
+    return (
+      '<button type="button" class="' + state.className + '" data-id="' + escAttr(id) +
+      '" data-mastery="' + state.mastery + '" aria-label="' + escAttr(state.ariaLabel) + '"' +
+      (state.ariaPressed !== null ? ' aria-pressed="' + state.ariaPressed + '"' : '') + '>' +
+      '<span class="kana-mastery' + state.masteryClass + '" aria-hidden="true">' + state.mark + '</span>' +
+      '<span class="kana-char">' + esc(char) + '</span>' +
+      '<span class="kana-romaji">' + esc(cell.r) + '</span>' +
+      '</button>'
+    );
+  }
+
+  function refreshChartCell(id) {
+    var entry = BY_ID[id];
+    if (!entry) return null;
+    var button = document.querySelector('#chart-sections .kana-cell[data-id="' + id.replace(/"/g, '\\"') + '"]');
+    if (!button) return null;
+    var state = chartCellState(id, entry.char, entry.romaji);
+    button.className = state.className;
+    button.dataset.mastery = state.mastery;
+    button.setAttribute('aria-label', state.ariaLabel);
+    if (state.ariaPressed !== null) button.setAttribute('aria-pressed', state.ariaPressed);
+    else button.removeAttribute('aria-pressed');
+    var badge = button.querySelector('.kana-mastery');
+    if (badge) {
+      badge.className = 'kana-mastery' + state.masteryClass;
+      badge.textContent = state.mark;
+    }
+    return button;
+  }
+
+  function updateChartMaskUI() {
+    var active = chartMaskActive();
+    var toggle = $('#chart-mask-toggle');
+    var toggleText = $('#chart-mask-toggle-text');
+    if (toggle) {
+      toggle.classList.toggle('is-active', active);
+      toggle.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    if (toggleText) toggleText.textContent = active ? '退出打码' : '打码自测';
+    var tools = $('#chart-mask-tools');
+    if (tools) tools.hidden = !active;
+    var hint = $('#chart-mask-hint');
+    if (hint) {
+      var entries = KANA.getEntries(store.prefs.chartScript, 'all');
+      var revealed = entries.filter(function (entry) {
+        return !!app.chartRevealed[entry.id];
+      }).length;
+      hint.textContent =
+        '罗马音已盖住：点假名揭晓，再点收回（已揭晓 ' + revealed + ' / ' + entries.length + '）';
+    }
+  }
+
+  function toggleChartMask() {
+    store.prefs.chartMask = !store.prefs.chartMask;
+    app.chartRevealed = {};
+    saveStore();
+    renderChart();
+  }
+
+  function revealAllChart() {
+    if (!chartMaskActive()) return;
+    app.chartRevealed = {};
+    KANA.getEntries(store.prefs.chartScript, 'all').forEach(function (entry) {
+      app.chartRevealed[entry.id] = true;
+    });
+    renderChart();
+  }
+
+  function maskAllChart() {
+    app.chartRevealed = {};
+    renderChart();
+  }
+
+  function toggleChartCell(id) {
+    if (!chartMaskActive()) return false;
+    if (app.chartRevealed[id]) delete app.chartRevealed[id];
+    else app.chartRevealed[id] = true;
+    refreshChartCell(id);
+    updateChartMaskUI();
+    return true;
+  }
+
+  function renderChart() {
+    var script = store.prefs.chartScript;
+    var isHira = script === 'hira';
+    var sections = [
+      { type: 'seion', index: '01' },
+      { type: 'dakuon', index: '02' },
+      { type: 'yoon', index: '03' }
+    ];
+
+    $$('#chart-script button').forEach(function (button) {
+      button.classList.toggle('is-active', button.dataset.script === script);
+    });
+
+    var html = sections
+      .map(function (section) {
+        var rows = KANA.rows[section.type];
+        var meta = KANA.typeMeta[section.type];
+        var columns =
+          section.type === 'yoon'
+            ? isHira
+              ? ['ゃ', 'ゅ', 'ょ']
+              : ['ャ', 'ュ', 'ョ']
+            : isHira
+              ? ['あ', 'い', 'う', 'え', 'お']
+              : ['ア', 'イ', 'ウ', 'エ', 'オ'];
+
+        var tableClass = 'kana-table' + (section.type === 'yoon' ? ' is-yoon' : '');
+        var tableHTML = '<div class="' + tableClass + '"><span></span>';
+        columns.forEach(function (column) {
+          tableHTML += '<span class="kana-col-head" aria-hidden="true">' + esc(column) + '</span>';
+        });
+
+        var specialHTML = '';
+
+        rows.forEach(function (row) {
+          if (row.special) {
+            var specialCell = row.cells[0];
+            var specialChar = isHira ? specialCell.h : specialCell.k;
+            var specialId = (isHira ? 'h' : 'k') + ':' + specialChar;
+            specialHTML =
+              '<div class="kana-special">' +
+              '<span class="kana-special-label">' + esc(row.label) + '</span>' +
+              chartCellButton(specialId, specialChar, specialCell) +
+              '<span class="kana-special-note">' + esc(specialCell.note || '') + '</span>' +
+              '</div>';
+            return;
+          }
+
+          tableHTML += '<span class="kana-row-label">' + esc(row.label) + '</span>';
+          for (var i = 0; i < columns.length; i += 1) {
+            var cell = row.cells[i];
+            if (!cell) {
+              tableHTML += '<span class="kana-cell is-empty" aria-hidden="true"></span>';
+              continue;
+            }
+            var char = isHira ? cell.h : cell.k;
+            var id = (isHira ? 'h' : 'k') + ':' + char;
+            tableHTML += chartCellButton(id, char, cell);
+          }
+        });
+
+        tableHTML += '</div>';
+
+        return (
+          '<div class="kana-section">' +
+          '<div class="section-head">' +
+          '<span class="section-index">' + section.index + '</span>' +
+          '<h3>' + esc(meta.label) + '</h3>' +
+          '<span class="section-count">' + meta.count + '</span>' +
+          '<span class="section-desc">' + esc(meta.desc) + '</span>' +
+          '</div>' +
+          tableHTML +
+          specialHTML +
+          '</div>'
+        );
+      })
+      .join('');
+
+    $('#chart-sections').innerHTML = html;
+    updateChartMaskUI();
+  }
+
+  /* ---------------- Modal ---------------- */
+
+  function updateModalHint() {
+    var hint = $('#modal-hint');
+    if (!hint) return;
+    if (!speechSupported) {
+      hint.textContent = '当前浏览器不支持语音朗读，请参考罗马音记忆。建议使用 Chrome、Edge 或 Safari。';
+    } else if (!jaVoice) {
+      hint.textContent = '未检测到日语语音包。仍可尝试播放；若没有声音，请在系统中安装日语语音。';
+    } else {
+      hint.textContent = '发音由系统语音合成，音色因设备而异。';
+    }
+  }
+
+  function openKana(id) {
+    var entry = BY_ID[id];
+    if (!entry) return;
+    app.currentEntry = entry;
+    app.lastFocus = document.activeElement;
+
+    var modal = $('#kana-modal');
+    modal.hidden = false;
+    window.requestAnimationFrame(function () {
+      if (!modal.hidden && app.currentEntry === entry) modal.classList.add('is-open');
+    });
+
+    $('#modal-tag').textContent = SCRIPT_LABEL[entry.script] + ' · ' + entry.row;
+    $('#modal-kana').textContent = entry.char;
+    $('#modal-romaji').textContent = entry.romaji;
+    $('#modal-note').textContent = entry.note || TYPE_LABEL[entry.type] + ' · ' + entry.row;
+    updateModalHint();
+    initSpeechLab(entry);
+    $('#modal-close').focus({ preventScroll: true });
+  }
+
+  function closeKana() {
+    var modal = $('#kana-modal');
+    if (!modal || modal.hidden) return;
+    resetSpeechLab();
+    modal.classList.remove('is-open');
+    app.currentEntry = null;
+    var lastFocus = app.lastFocus;
+    window.setTimeout(function () {
+      if (!modal.classList.contains('is-open')) modal.hidden = true;
+    }, 220);
+    if (lastFocus && typeof lastFocus.focus === 'function') {
+      lastFocus.focus({ preventScroll: true });
+    }
+  }
+
+  function trapModalFocus(event) {
+    var modal = $('#kana-modal');
+    if (!modal || modal.hidden) return;
+    var focusables = $$('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', modal).filter(
+      function (el) {
+        return !el.disabled && el.offsetParent !== null;
+      }
+    );
+    if (!focusables.length) return;
+    var first = focusables[0];
+    var last = focusables[focusables.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  /* ---------------- Speech ---------------- */
+
+  function refreshVoices() {
+    if (!speechSupported) {
+      updateModalHint();
+      return;
+    }
+    var voices = window.speechSynthesis.getVoices() || [];
+    jaVoice =
+      voices.filter(function (voice) {
+        return /^ja([-_]|$)/i.test(voice.lang || '');
+      })[0] || null;
+    updateModalHint();
+  }
+
+  function setupSpeech() {
+    if (!speechSupported) return;
+    refreshVoices();
+    if (!voicesHooked) {
+      voicesHooked = true;
+      if (typeof window.speechSynthesis.addEventListener === 'function') {
+        window.speechSynthesis.addEventListener('voiceschanged', refreshVoices);
+      } else {
+        window.speechSynthesis.onvoiceschanged = refreshVoices;
+      }
+      window.setTimeout(refreshVoices, 600);
+    }
+  }
+
+  function speak(text, trigger) {
+    if (!speechSupported) {
+      toast('当前浏览器不支持语音朗读，可先参考罗马音');
+      return false;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      var utterance = new window.SpeechSynthesisUtterance(text);
+      utterance.lang = 'ja-JP';
+      utterance.rate = 0.82;
+      utterance.pitch = 1;
+      if (jaVoice) utterance.voice = jaVoice;
+
+      var orb = trigger && trigger.classList && trigger.classList.contains('sound-orb') ? trigger : null;
+      utterance.onstart = function () {
+        if (orb) orb.classList.add('is-speaking');
+      };
+      var finish = function () {
+        if (orb) orb.classList.remove('is-speaking');
+      };
+      utterance.onend = finish;
+      utterance.onerror = function (event) {
+        finish();
+        if (event && (event.error === 'interrupted' || event.error === 'canceled')) return;
+        if (!app.speechWarned) {
+          app.speechWarned = true;
+          toast('发音播放失败，请检查系统日语语音包');
+        }
+      };
+
+      window.speechSynthesis.speak(utterance);
+
+      var voices = window.speechSynthesis.getVoices() || [];
+      if (!jaVoice && voices.length === 0) {
+        window.setTimeout(function () {
+          if (!window.speechSynthesis.speaking && !app.speechWarned) {
+            app.speechWarned = true;
+            toast('未检测到可用语音包，发音可能无法播放');
+          }
+        }, 1200);
+      }
+      return true;
+    } catch (err) {
+      toast('发音播放失败');
+      return false;
+    }
+  }
+
+  /* ---------------- Pronunciation lab ---------------- */
+
+  function setSpeakStatus(message, tone) {
+    var status = $('#record-status');
+    if (!status) return;
+    status.textContent = message || '';
+    status.className = 'speak-status' + (tone ? ' is-' + tone : '');
+  }
+
+  function refreshLabButtons() {
+    var lab = app.speechLab;
+    var start = $('#record-start');
+    var stop = $('#record-stop');
+    var play = $('#record-play');
+    var supported = recordingSecure && canRecord;
+    var recording = !!(lab && lab.recording);
+    var processing = !!(lab && lab.processing);
+    if (start) {
+      start.hidden = recording;
+      start.disabled = !supported || processing;
+      start.textContent = lab && lab.attempted ? '重新录音' : '开始录音';
+    }
+    if (stop) stop.hidden = !recording;
+    if (play) {
+      play.hidden = recording || !lab || !lab.blobUrl;
+      play.disabled = processing;
+    }
+  }
+
+  function resetSpeechLab() {
+    var lab = app.speechLab;
+    if (lab) {
+      window.clearTimeout(lab.autoStop);
+      window.clearTimeout(lab.finishTimer);
+      if (lab.recognition) {
+        lab.recognition.onresult = null;
+        lab.recognition.onerror = null;
+        lab.recognition.onend = null;
+        try {
+          lab.recognition.abort();
+        } catch (err) {
+          /* 识别已结束 */
+        }
+      }
+      if (lab.recorder) {
+        lab.recorder.ondataavailable = null;
+        lab.recorder.onstop = null;
+        if (lab.recorder.state !== 'inactive') {
+          try {
+            lab.recorder.stop();
+          } catch (err) {
+            /* 录音已结束 */
+          }
+        }
+      }
+      if (lab.stream) {
+        lab.stream.getTracks().forEach(function (track) {
+          try {
+            track.stop();
+          } catch (err) {
+            /* 忽略单个音轨错误 */
+          }
+        });
+      }
+      if (lab.blobUrl) {
+        try {
+          URL.revokeObjectURL(lab.blobUrl);
+        } catch (err) {
+          /* 忽略 */
+        }
+      }
+      if (lab.audio) {
+        try {
+          lab.audio.pause();
+        } catch (err) {
+          /* 忽略 */
+        }
+      }
+    }
+    app.speechLab = null;
+
+    var result = $('#speak-result');
+    if (result) {
+      result.hidden = true;
+      result.classList.remove('is-high', 'is-mid', 'is-low');
+    }
+    var score = $('#speak-score');
+    if (score) score.textContent = '--';
+    var transcript = $('#speak-transcript');
+    if (transcript) transcript.textContent = '';
+    var start = $('#record-start');
+    if (start) {
+      start.hidden = false;
+      start.disabled = false;
+      start.textContent = '开始录音';
+    }
+    var stop = $('#record-stop');
+    if (stop) stop.hidden = true;
+    var play = $('#record-play');
+    if (play) play.hidden = true;
+    setSpeakStatus('');
+  }
+
+  function initSpeechLab(entry) {
+    resetSpeechLab();
+    app.speechLab = {
+      entry: entry,
+      stream: null,
+      recorder: null,
+      chunks: [],
+      blob: null,
+      blobUrl: null,
+      audio: null,
+      recognition: null,
+      recording: false,
+      processing: false,
+      attempted: false,
+      finalized: false,
+      alternatives: [],
+      result: null,
+      recognitionActive: false,
+      recognitionError: '',
+      autoStop: null,
+      finishTimer: null
+    };
+
+    var desc = $('#speak-lab-desc');
+    if (desc) desc.textContent = '录下「' + entry.char + '」的读音，与标准读音比对';
+    refreshLabButtons();
+
+    if (!recordingSecure) {
+      setSpeakStatus('file:// 或非 localhost 的 http 页面会禁用麦克风，请用本地静态服务器（如 localhost）打开后再使用跟读评分。', 'warn');
+      return;
+    }
+    if (!canRecord) {
+      setSpeakStatus('当前浏览器不支持录音，可直接播放发音跟读。', 'warn');
+      return;
+    }
+    if (!SpeechRecognitionCtor) {
+      setSpeakStatus('当前浏览器不支持语音识别，录音后可回放自评。', 'warn');
+      return;
+    }
+    setSpeakStatus('点「开始录音」，读出这个假名。');
+  }
+
+  function recordErrorMessage(err) {
+    var name = err && err.name ? err.name : '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return '麦克风权限被拒绝，请在浏览器地址栏允许麦克风后重试。';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return '没有找到麦克风设备。';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return '麦克风被其他应用占用，暂时无法使用。';
+    }
+    return '无法使用麦克风，请检查浏览器权限后重试。';
+  }
+
+  function speechRecognitionError(code) {
+    if (code === 'not-allowed' || code === 'service-not-allowed') return '语音识别被禁用';
+    if (code === 'network') return '语音识别服务不可用（离线时常见）';
+    if (code === 'audio-capture') return '没有可用的麦克风';
+    return '语音识别失败';
+  }
+
+  function startRecording() {
+    var lab = app.speechLab;
+    if (!lab || lab.recording || lab.processing) return;
+    if (!recordingSecure) {
+      setSpeakStatus('当前页面不是安全上下文，请改用 localhost 静态服务器打开。', 'warn');
+      return;
+    }
+    if (!canRecord) {
+      setSpeakStatus('当前浏览器不支持录音。', 'warn');
+      return;
+    }
+
+    lab.finalized = false;
+    lab.result = null;
+    lab.alternatives = [];
+    lab.recognitionError = '';
+    var resultBox = $('#speak-result');
+    if (resultBox) resultBox.hidden = true;
+    lab.processing = true;
+    setSpeakStatus('正在请求麦克风…');
+    refreshLabButtons();
+
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then(function (stream) {
+        if (!app.speechLab || app.speechLab !== lab) {
+          stream.getTracks().forEach(function (track) {
+            try {
+              track.stop();
+            } catch (err) {
+              /* 忽略 */
+            }
+          });
+          return;
+        }
+
+        var recorder;
+        try {
+          recorder = new window.MediaRecorder(stream);
+        } catch (err) {
+          lab.processing = false;
+          stream.getTracks().forEach(function (track) {
+            try {
+              track.stop();
+            } catch (e) {
+              /* 忽略 */
+            }
+          });
+          setSpeakStatus('无法启动录音，请换一个浏览器试试。', 'warn');
+          refreshLabButtons();
+          return;
+        }
+
+        lab.stream = stream;
+        lab.chunks = [];
+        lab.recorder = recorder;
+        recorder.ondataavailable = function (event) {
+          if (event.data && event.data.size) lab.chunks.push(event.data);
+        };
+        recorder.onstop = function () {
+          finalizeRecording(lab);
+        };
+
+        if (SpeechRecognitionCtor) {
+          try {
+            var recognition = new SpeechRecognitionCtor();
+            recognition.lang = 'ja-JP';
+            recognition.interimResults = false;
+            recognition.continuous = false;
+            recognition.maxAlternatives = 3;
+            lab.recognition = recognition;
+            lab.recognitionActive = true;
+            recognition.onresult = function (event) {
+              collectRecognition(lab, event);
+            };
+            recognition.onerror = function (event) {
+              var code = event && event.error ? event.error : '';
+              if (code === 'no-speech') {
+                lab.recognitionError = '没有识别到读音';
+              } else if (code !== 'aborted') {
+                lab.recognitionError = speechRecognitionError(code);
+              }
+            };
+            recognition.onend = function () {
+              lab.recognitionActive = false;
+              maybeFinishLab(lab);
+            };
+            recognition.start();
+          } catch (err) {
+            lab.recognition = null;
+            lab.recognitionActive = false;
+          }
+        }
+
+        try {
+          recorder.start();
+        } catch (err) {
+          lab.processing = false;
+          lab.recognitionActive = false;
+          if (lab.recognition) {
+            try {
+              lab.recognition.abort();
+            } catch (e) {
+              /* 忽略 */
+            }
+            lab.recognition = null;
+          }
+          stream.getTracks().forEach(function (track) {
+            try {
+              track.stop();
+            } catch (e) {
+              /* 忽略 */
+            }
+          });
+          lab.recorder = null;
+          setSpeakStatus('无法开始录音，请重试。', 'warn');
+          refreshLabButtons();
+          return;
+        }
+
+        lab.recording = true;
+        lab.processing = false;
+        lab.attempted = true;
+        setSpeakStatus('正在录音…读出「' + lab.entry.char + '」，完成后点「停止录音」。', 'recording');
+        refreshLabButtons();
+        lab.autoStop = window.setTimeout(function () {
+          if (app.speechLab === lab && lab.recording) stopRecording();
+        }, 10000);
+      })
+      .catch(function (err) {
+        lab.processing = false;
+        setSpeakStatus(recordErrorMessage(err), 'warn');
+        refreshLabButtons();
+      });
+  }
+
+  function stopRecording() {
+    var lab = app.speechLab;
+    if (!lab || !lab.recording) return;
+    lab.recording = false;
+    lab.processing = true;
+    lab.attempted = true;
+    window.clearTimeout(lab.autoStop);
+    setSpeakStatus('正在处理录音…', 'processing');
+    refreshLabButtons();
+
+    try {
+      if (lab.recorder && lab.recorder.state !== 'inactive') lab.recorder.stop();
+    } catch (err) {
+      finalizeRecording(lab);
+    }
+    try {
+      if (lab.recognition) lab.recognition.stop();
+    } catch (err) {
+      lab.recognitionActive = false;
+    }
+
+    lab.finishTimer = window.setTimeout(function () {
+      if (app.speechLab !== lab) return;
+      lab.recognitionActive = false;
+      finalizeRecording(lab);
+      maybeFinishLab(lab);
+    }, 4000);
+  }
+
+  function finalizeRecording(lab) {
+    if (!lab || lab.finalized) return;
+    lab.finalized = true;
+    window.clearTimeout(lab.autoStop);
+
+    if (lab.stream) {
+      lab.stream.getTracks().forEach(function (track) {
+        try {
+          track.stop();
+        } catch (err) {
+          /* 忽略 */
+        }
+      });
+      lab.stream = null;
+    }
+
+    if (lab.chunks.length) {
+      var type = lab.chunks[0] && lab.chunks[0].type ? lab.chunks[0].type : 'audio/webm';
+      lab.blob = new Blob(lab.chunks, { type: type });
+      if (lab.blobUrl) {
+        try {
+          URL.revokeObjectURL(lab.blobUrl);
+        } catch (err) {
+          /* 忽略 */
+        }
+      }
+      lab.blobUrl = URL.createObjectURL(lab.blob);
+    }
+    lab.chunks = [];
+    lab.recorder = null;
+    lab.processing = false;
+    refreshLabButtons();
+    maybeFinishLab(lab);
+  }
+
+  function collectRecognition(lab, event) {
+    var alternatives = [];
+    if (event && event.results) {
+      var start = event.resultIndex || 0;
+      for (var i = start; i < event.results.length; i += 1) {
+        var result = event.results[i];
+        for (var j = 0; j < result.length; j += 1) {
+          alternatives.push({
+            transcript: result[j].transcript,
+            confidence: result[j].confidence
+          });
+        }
+      }
+    }
+    if (!alternatives.length) return;
+    lab.alternatives = alternatives;
+    lab.result = window.KanaScore.score(lab.entry.char, lab.entry.romaji, alternatives);
+  }
+
+  function maybeFinishLab(lab) {
+    if (!lab || app.speechLab !== lab) return;
+    if (lab.recognitionActive || !lab.finalized) return;
+    window.clearTimeout(lab.finishTimer);
+    lab.processing = false;
+    refreshLabButtons();
+
+    if (lab.result && lab.result.transcript) {
+      renderSpeechScore(lab);
+      return;
+    }
+
+    var resultEl = $('#speak-result');
+    if (resultEl) resultEl.hidden = true;
+    if (lab.recognitionError) {
+      setSpeakStatus(lab.recognitionError + '，可回放录音自评。', 'warn');
+    } else if (!SpeechRecognitionCtor) {
+      setSpeakStatus('录音完成，可回放自评。', 'ok');
+    } else {
+      setSpeakStatus('没有识别到读音，可回放录音自评。', 'warn');
+    }
+  }
+
+  function renderSpeechScore(lab) {
+    var resultEl = $('#speak-result');
+    var scoreEl = $('#speak-score');
+    var transcriptEl = $('#speak-transcript');
+    if (!resultEl || !scoreEl || !transcriptEl) return;
+
+    var score = lab.result.score;
+    var confidence = lab.result.confidence;
+    var verdict =
+      score >= 85
+        ? '非常接近标准读音'
+        : score >= 65
+          ? '基本接近，再读一遍会更稳'
+          : '和标准读音还有差距，先听一遍再试';
+    scoreEl.textContent = score;
+    transcriptEl.textContent =
+      '识别：' +
+      (lab.result.transcript || '—') +
+      (confidence !== null && confidence !== undefined
+        ? ' · 置信度 ' + Math.round(confidence * 100) + '%'
+        : '') +
+      ' · ' +
+      verdict;
+    resultEl.hidden = false;
+    resultEl.classList.remove('is-high', 'is-mid', 'is-low');
+    resultEl.classList.add(score >= 85 ? 'is-high' : score >= 65 ? 'is-mid' : 'is-low');
+    setSpeakStatus('参考分由识别文本相似度与置信度估算，仅供自评。', 'ok');
+  }
+
+  function playRecording() {
+    var lab = app.speechLab;
+    if (!lab || !lab.blobUrl) {
+      toast('还没有可回放的录音');
+      return;
+    }
+    try {
+      if (lab.audio) lab.audio.pause();
+      var audio = new window.Audio(lab.blobUrl);
+      lab.audio = audio;
+      var promise = audio.play();
+      if (promise && typeof promise.catch === 'function') {
+        promise.catch(function () {
+          setSpeakStatus('回放失败，请再试一次。', 'warn');
+        });
+      }
+    } catch (err) {
+      setSpeakStatus('回放失败，请再试一次。', 'warn');
+    }
+  }
+
+  /* ---------------- Practice setup ---------------- */
+
+  function renderModeCards() {
+    var html = Object.keys(MODES)
+      .map(function (key) {
+        var mode = MODES[key];
+        return (
+          '<button type="button" class="mode-card" data-mode="' + key + '">' +
+          '<span class="mode-icon tone-' + mode.tone + '">' + mode.icon + '</span>' +
+          '<span class="mode-title">' + esc(mode.label) + '</span>' +
+          '<span class="mode-desc">' + esc(mode.desc) + '</span>' +
+          '<span class="mode-go" aria-hidden="true">→</span>' +
+          '</button>'
+        );
+      })
+      .join('');
+    $('#mode-grid').innerHTML = html;
+  }
+
+  function renderPracticeSettings() {
+    var prefs = store.prefs;
+    toggleActive('#pref-script', prefs.practiceScript);
+    toggleActive('#pref-scope', prefs.scope);
+    toggleActive('#pref-count', String(prefs.count));
+    toggleActive('#pref-memory', prefs.memoryLevel);
+
+    var total = KANA.getEntries(prefs.practiceScript, prefs.scope).length;
+    var scriptText = prefs.practiceScript === 'mixed' ? '平假名 + 片假名' : SCRIPT_LABEL[prefs.practiceScript];
+    var scopeText = prefs.scope === 'all' ? '全部假名' : KANA.typeMeta[prefs.scope].label;
+    var level = MEMORY_LEVELS[prefs.memoryLevel] || MEMORY_LEVELS['4x3'];
+    var summary = $('#setting-summary');
+    if (summary) {
+      summary.innerHTML =
+        '当前范围：<strong>' + total + '</strong> 个假名 · ' + esc(scriptText) + ' · ' + esc(scopeText) +
+        ' · 翻牌 ' + esc(level.label) + '（' + level.pairs + ' 对）';
+    }
+
+    var wrongCount = getWrongItems().length;
+    var banner = $('#wrong-banner');
+    if (banner) {
+      banner.hidden = wrongCount === 0;
+      if (wrongCount) {
+        $('#wrong-banner-text').textContent = wrongCount + ' 个假名待复习，答对后自动移出。';
+      }
+    }
+
+    var reviewCount = countReview();
+    var reviewBanner = $('#review-banner');
+    if (reviewBanner) {
+      reviewBanner.hidden = reviewCount === 0;
+      if (reviewCount) {
+        var reviewText = $('#review-banner-text');
+        if (reviewText) {
+          reviewText.textContent = reviewCount + ' 个假名需要复习（来自闪卡「再练」或微课），可以随时集中练习。';
+        }
+      }
+    }
+  }
+
+  function bindPrefGroup(selector, key, transform) {
+    var el = $(selector);
+    if (!el) return;
+    el.addEventListener('click', function (event) {
+      var button = event.target.closest('button[data-value]');
+      if (!button) return;
+      var value = button.dataset.value;
+      store.prefs[key] = transform ? transform(value) : value;
+      saveStore();
+      renderPracticeSettings();
+    });
+  }
+
+  /* ---------------- Quiz ---------------- */
+
+  function ensureModeStats(mode) {
+    if (!store.stats.byMode[mode]) {
+      store.stats.byMode[mode] = {
+        answered: 0,
+        correct: 0,
+        sessions: 0,
+        bestAccuracy: 0
+      };
+    }
+    return store.stats.byMode[mode];
+  }
+
+  function buildOptions(entry, mode, basePool) {
+    var kanaOptions = mode !== 'kana2romaji';
+    var correctValue = kanaOptions ? entry.char : entry.romaji;
+
+    function isValid(candidate) {
+      if (candidate.id === entry.id) return false;
+      if (kanaOptions) {
+        if (candidate.script !== entry.script) return false;
+        if (candidate.romaji === entry.romaji) return false;
+        if (mode === 'listening' && candidate.listen === false) return false;
+      } else if (candidate.romaji === entry.romaji) {
+        return false;
+      }
+      return true;
+    }
+
+    var values = [];
+    var seen = Object.create(null);
+
+    function collect(source) {
+      shuffle(source.filter(isValid)).forEach(function (candidate) {
+        var value = kanaOptions ? candidate.char : candidate.romaji;
+        if (seen[value]) return;
+        seen[value] = true;
+        values.push(value);
+      });
+    }
+
+    collect(basePool);
+    if (values.length < 3) collect(ALL);
+
+    return shuffle([correctValue].concat(values.slice(0, 3)));
+  }
+
+  function startMode(mode) {
+    if (mode === 'flash') {
+      startFlash(false);
+      return;
+    }
+    if (mode === 'memory') {
+      startMemory();
+      return;
+    }
+    if (mode === 'build') {
+      startBuild();
+      return;
+    }
+    if (mode === 'lesson') {
+      openLessonList();
+      return;
+    }
+    if (MODES[mode]) startQuiz(mode, {});
+  }
+
+  function allowedAsks(entry, romajiCounts) {
+    var asks = ['kana2romaji', 'romaji2kana', 'listening'];
+    if (entry.listen === false) {
+      asks = asks.filter(function (ask) {
+        return ask !== 'listening';
+      });
+    }
+    if (romajiCounts[entry.script] && romajiCounts[entry.script][entry.romaji] > 1) {
+      asks = asks.filter(function (ask) {
+        return ask !== 'romaji2kana';
+      });
+    }
+    return asks;
+  }
+
+  function startQuiz(mode, options) {
+    options = options || {};
+    if (
+      !MODES[mode] || mode === 'flash' || mode === 'memory' || mode === 'build' || mode === 'lesson'
+    ) {
+      return;
+    }
+
+    var prefs = store.prefs;
+    var pool = options.wrong
+      ? getWrongItems().map(function (item) {
+          return item.entry;
+        })
+      : KANA.getEntries(prefs.practiceScript, prefs.scope);
+
+    if (!pool.length) {
+      if (options.wrong) {
+        toast('错题本已经清空了，先去练一轮吧');
+        backToSetup();
+      } else {
+        toast('这个范围里还没有可练习的假名');
+      }
+      return;
+    }
+
+    var romajiCounts = { hira: Object.create(null), kata: Object.create(null) };
+    pool.forEach(function (entry) {
+      if (!romajiCounts[entry.script]) romajiCounts[entry.script] = Object.create(null);
+      romajiCounts[entry.script][entry.romaji] = (romajiCounts[entry.script][entry.romaji] || 0) + 1;
+    });
+
+    var questionPool = pool;
+    if (mode === 'romaji2kana' || mode === 'dict-romaji2kana') {
+      questionPool = pool.filter(function (entry) {
+        return romajiCounts[entry.script][entry.romaji] === 1;
+      });
+    }
+    if (mode === 'listening') {
+      questionPool = pool.filter(function (entry) {
+        return entry.listen !== false;
+      });
+    }
+
+    if (!questionPool.length) {
+      toast('当前范围没有适合这个模式的题目，请更换范围');
+      return;
+    }
+
+    var total = Math.min(options.wrong ? 10 : prefs.count, questionPool.length);
+    var scopeText = prefs.scope === 'all' ? '全部' : KANA.typeMeta[prefs.scope].label;
+    var scriptText = prefs.practiceScript === 'mixed' ? '混合' : SCRIPT_LABEL[prefs.practiceScript];
+    var recentKey = options.wrong
+      ? ''
+      : mode + ':' + prefs.practiceScript + ':' + prefs.scope;
+    var queue = options.wrong
+      ? shuffle(questionPool).slice(0, total)
+      : pickFresh(questionPool, total, recentKey);
+
+    var asks = null;
+    if (mode === 'mix') {
+      asks = queue.map(function (entry) {
+        var allowed = allowedAsks(entry, romajiCounts);
+        return allowed[Math.floor(Math.random() * allowed.length)];
+      });
+      if (queue.length > 1) {
+        var firstAsk = asks[0];
+        var hasVariety = asks.some(function (ask) {
+          return ask !== firstAsk;
+        });
+        if (!hasVariety) {
+          for (var i = 1; i < queue.length; i += 1) {
+            var alternatives = allowedAsks(queue[i], romajiCounts).filter(function (ask) {
+              return ask !== firstAsk;
+            });
+            if (alternatives.length) {
+              asks[i] = alternatives[0];
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    var modeLabel = options.wrong ? '错题重练' : MODES[mode].label;
+    app.quiz = {
+      mode: mode,
+      modeLabel: modeLabel,
+      subLabel: options.wrong
+        ? '错题重练 · 共 ' + queue.length + ' 题'
+        : modeLabel + ' · ' + scriptText + ' · ' + scopeText,
+      detail: options.wrong
+        ? '错题重练 · ' + queue.length + ' 题'
+        : scriptText + ' · ' + scopeText + ' · ' + queue.length + ' 题',
+      queue: queue,
+      asks: asks,
+      optionPool: options.wrong ? ALL : pool,
+      index: 0,
+      score: 0,
+      streak: 0,
+      bestStreak: 0,
+      answered: 0,
+      locked: false,
+      mistakes: [],
+      current: null,
+      wrongMode: !!options.wrong,
+      startedAt: Date.now(),
+      record: null
+    };
+    app.practiceScreen = 'quiz';
+
+    renderQuizShell();
+    switchView('practice', true);
+    syncPracticeScreen();
+    renderQuestion();
+    startTimer(app.quiz.startedAt);
+    scrollToScreen('#quiz-screen');
+  }
+
+  function renderQuizShell() {
+    $('#quiz-screen').innerHTML =
+      '<div class="quiz-wrap">' +
+      '<div class="quiz-card">' +
+      '<div class="quiz-top">' +
+      '<button type="button" class="icon-btn" id="quiz-exit" aria-label="退出练习">' + ICON.back + '</button>' +
+      '<div class="quiz-progress-info"><strong id="quiz-counter"></strong><span id="quiz-mode-label"></span></div>' +
+      '<div class="quiz-score"><b id="quiz-score">0</b> 分</div>' +
+      '</div>' +
+      '<div class="progress-track"><div class="progress-bar" id="quiz-progress-bar" style="width:0%"></div></div>' +
+      '<div class="quiz-meta"><span id="quiz-streak">连对 0</span><span id="quiz-timer">00:00</span><span id="quiz-accuracy">正确率 —</span></div>' +
+      '<div class="question-card" id="question-card">' +
+      '<p class="question-prompt" id="question-prompt"></p>' +
+      '<div class="question-main" id="question-main"></div>' +
+      '<p class="question-sub" id="question-sub"></p>' +
+      '</div>' +
+      '<div class="options" id="options"></div>' +
+      '<div class="dict-area" id="dict-area" hidden></div>' +
+      '<div id="feedback-slot" aria-live="polite"></div>' +
+      '</div>' +
+      '</div>';
+  }
+
+  function dictFormHTML(entry, mode, prefix) {
+    var pre = prefix || 'dict';
+    var isKana = mode === 'dict-romaji2kana';
+    var placeholder = isKana
+      ? (entry.script === 'hira' ? '输入平假名' : '输入片假名')
+      : '输入罗马音，如 shi';
+    var note = isKana
+      ? '请写' + (entry.script === 'hira' ? '平假名' : '片假名') + '；全角半角、空格与标点会自动忽略。'
+      : '支持 shi / si、chi / ti、tsu / tu、fu / hu、ji / zi、wo / o、n / nn 等常见写法；大小写、全角与空格会自动归一化。';
+    return (
+      '<form class="dict-form' + (pre === 'lesson' ? ' lesson-form' : '') + '" id="' + pre + '-form" autocomplete="off" novalidate>' +
+      '<div class="dict-input-row">' +
+      '<input type="text" class="dict-input" id="' + pre + '-input" name="answer" placeholder="' + escAttr(placeholder) + '" ' +
+      'aria-label="' + (isKana ? '输入假名答案' : '输入罗马音答案') + '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">' +
+      '<button type="submit" class="btn btn-primary" id="' + pre + '-submit">提交</button>' +
+      '<button type="button" class="btn btn-ghost" id="' + pre + '-clear">清空</button>' +
+      '</div>' +
+      '<p class="dict-error" id="' + pre + '-error" role="alert" hidden></p>' +
+      '<p class="dict-note">' + esc(note) + '</p>' +
+      '</form>'
+    );
+  }
+
+  function renderQuestion() {
+    var quiz = app.quiz;
+    if (!quiz) return;
+    var entry = quiz.queue[quiz.index];
+    var mode = quiz.asks ? quiz.asks[quiz.index] : quiz.mode;
+    var prompt;
+    var mainHTML;
+    var subHTML;
+    var kind;
+    var isDict = mode === 'dict-kana2romaji' || mode === 'dict-romaji2kana';
+
+    if (mode === 'kana2romaji') {
+      prompt = '这个假名读什么？';
+      mainHTML = '<span class="q-kana">' + esc(entry.char) + '</span>';
+      subHTML = '选择正确的罗马音';
+      kind = 'romaji';
+    } else if (mode === 'dict-kana2romaji') {
+      prompt = '看假名，输入罗马音';
+      mainHTML = '<span class="q-kana">' + esc(entry.char) + '</span>';
+      subHTML = '输入罗马音后按 Enter 提交，Esc 清空';
+      kind = 'romaji';
+    } else if (mode === 'dict-romaji2kana') {
+      prompt = '看罗马音，写出假名';
+      mainHTML = '<span class="q-romaji">' + esc(entry.romaji) + '</span>';
+      subHTML = (entry.script === 'hira' ? '输入对应的平假名' : '输入对应的片假名') + '，Enter 提交，Esc 清空';
+      kind = 'kana';
+    } else if (mode === 'romaji2kana') {
+      prompt = '哪个假名对应这个读音？';
+      mainHTML = '<span class="q-romaji">' + esc(entry.romaji) + '</span>';
+      subHTML = entry.script === 'hira' ? '从平假名中选择' : '从片假名中选择';
+      kind = 'kana';
+    } else {
+      prompt = '听发音，选出对应的假名';
+      if (speechSupported) {
+        mainHTML = '<button type="button" class="sound-orb" id="play-sound" aria-label="播放发音">' + ICON.speaker + '</button>' +
+          '<p class="sound-caption">点击喇叭重播</p>';
+        subHTML = entry.script === 'hira' ? '从平假名中选择' : '从片假名中选择';
+      } else {
+        mainHTML = '<span class="q-romaji">' + esc(entry.romaji) + '</span>' +
+          '<p class="q-fallback-note">语音不可用，已显示罗马音</p>';
+        subHTML = '当前浏览器不支持语音朗读';
+      }
+      kind = 'kana';
+    }
+
+    var options = isDict ? [] : buildOptions(entry, mode, quiz.optionPool);
+    var correctValue = kind === 'kana' ? entry.char : entry.romaji;
+
+    quiz.current = {
+      entry: entry,
+      options: options,
+      correctValue: correctValue,
+      kind: kind,
+      ask: mode
+    };
+    quiz.locked = false;
+
+    $('#quiz-counter').textContent = '第 ' + (quiz.index + 1) + ' / ' + quiz.queue.length + ' 题';
+    $('#quiz-mode-label').textContent = quiz.subLabel;
+    $('#question-prompt').textContent = prompt;
+    $('#question-main').innerHTML = mainHTML;
+    $('#question-sub').textContent = subHTML || '';
+    $('#question-sub').style.display = subHTML ? '' : 'none';
+
+    var questionCard = $('#question-card');
+    questionCard.dataset.answer = correctValue;
+    questionCard.dataset.kana = entry.char;
+    questionCard.dataset.romaji = entry.romaji;
+    questionCard.dataset.mode = quiz.mode;
+    questionCard.dataset.ask = mode;
+    questionCard.dataset.entry = entry.id;
+    questionCard.dataset.script = entry.script;
+
+    var optionsEl = $('#options');
+    optionsEl.hidden = isDict;
+    optionsEl.innerHTML = options
+      .map(function (value, index) {
+        return (
+          '<button type="button" class="option' + (kind === 'kana' ? ' option--kana' : '') + '" data-value="' +
+          escAttr(value) + '">' +
+          '<span class="option-key">' + (index + 1) + '</span>' +
+          '<span class="option-value">' + esc(value) + '</span>' +
+          '</button>'
+        );
+      })
+      .join('');
+
+    var dictArea = $('#dict-area');
+    if (dictArea) {
+      if (isDict) {
+        dictArea.hidden = false;
+        dictArea.innerHTML = dictFormHTML(entry, mode, 'dict');
+      } else {
+        dictArea.hidden = true;
+        dictArea.innerHTML = '';
+      }
+    }
+
+    $('#feedback-slot').innerHTML = '';
+
+    updateQuizHud();
+
+    if (isDict) {
+      var input = $('#dict-input');
+      if (input) input.focus({ preventScroll: true });
+    }
+
+    if (mode === 'listening' && speechSupported) {
+      var current = quiz.current;
+      window.setTimeout(function () {
+        if (!app.quiz || app.quiz !== quiz || app.quiz.current !== current || quiz.locked) return;
+        speak(entry.char, $('#play-sound'));
+      }, 320);
+    }
+  }
+
+  function updateQuizHud() {
+    var quiz = app.quiz;
+    if (!quiz) return;
+    $('#quiz-counter').textContent = '第 ' + (quiz.index + 1) + ' / ' + quiz.queue.length + ' 题';
+    $('#quiz-mode-label').textContent = quiz.subLabel;
+    $('#quiz-score').textContent = quiz.score;
+    var progress = ((quiz.index + (quiz.locked ? 1 : 0)) / quiz.queue.length) * 100;
+    $('#quiz-progress-bar').style.width = progress + '%';
+    $('#quiz-streak').textContent = '连对 ' + quiz.streak;
+    $('#quiz-accuracy').textContent = quiz.answered
+      ? '正确率 ' + Math.round((quiz.score / quiz.answered) * 100) + '%'
+      : '正确率 —';
+  }
+
+  function commitAnswer(question, correct) {
+    var quiz = app.quiz;
+    quiz.locked = true;
+    quiz.answered += 1;
+
+    if (correct) {
+      quiz.score += 1;
+      quiz.streak += 1;
+      quiz.bestStreak = Math.max(quiz.bestStreak, quiz.streak);
+      if (store.wrong[question.entry.id]) delete store.wrong[question.entry.id];
+    } else {
+      quiz.streak = 0;
+      quiz.mistakes.push(question.entry);
+      var previous = store.wrong[question.entry.id] || { count: 0 };
+      store.wrong[question.entry.id] = {
+        count: previous.count + 1,
+        at: Date.now()
+      };
+    }
+
+    var modeStats = ensureModeStats(quiz.mode);
+    modeStats.answered += 1;
+    if (correct) modeStats.correct += 1;
+    store.stats.total += 1;
+    if (correct) store.stats.correct += 1;
+    store.stats.bestStreak = Math.max(store.stats.bestStreak, quiz.bestStreak);
+    saveStore();
+    playTone(correct ? 'default' : 'wrong');
+    updateQuizHud();
+  }
+
+  function answerQuiz(value) {
+    var quiz = app.quiz;
+    if (!quiz || quiz.locked || !quiz.current) return;
+    var question = quiz.current;
+    var correct = value === question.correctValue;
+    commitAnswer(question, correct);
+
+    $$('#options .option').forEach(function (button) {
+      button.disabled = true;
+      if (button.dataset.value === question.correctValue) {
+        button.classList.add('is-correct');
+      } else if (button.dataset.value === value) {
+        button.classList.add('is-wrong');
+      } else {
+        button.classList.add('is-dimmed');
+      }
+    });
+
+    renderFeedback(question, value, correct);
+    var nextButton = $('#next-btn');
+    if (nextButton) nextButton.focus({ preventScroll: true });
+  }
+
+  function scriptHintFor(entry, raw, ask) {
+    if (ask !== 'dict-romaji2kana') return '';
+    var kana = normalizeKana(raw);
+    if (!kana || kana === entry.char) return '';
+    var other = PAIR_BY_CHAR[kana];
+    if (!other) {
+      other = kana
+        .split('')
+        .map(function (ch) {
+          return PAIR_BY_CHAR[ch] || ch;
+        })
+        .join('');
+    }
+    if (other === entry.char) {
+      return (
+        '写法文字不对：你输入的是' +
+        (entry.script === 'hira' ? '片假名' : '平假名') +
+        '，这里需要' +
+        (entry.script === 'hira' ? '平假名' : '片假名') +
+        ' ' + entry.char + '。'
+      );
+    }
+    return '';
+  }
+
+  function answerDictation() {
+    var quiz = app.quiz;
+    if (!quiz || quiz.locked || !quiz.current) return;
+    var input = $('#dict-input');
+    if (!input) return;
+    var question = quiz.current;
+    var isKana = question.ask === 'dict-romaji2kana';
+    var raw = input.value;
+    var normalized = isKana ? normalizeKana(raw) : normalizeRomaji(raw);
+    var errorEl = $('#dict-error');
+    if (!normalized) {
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = isKana ? '先输入假名再提交' : '先输入罗马音再提交';
+      }
+      input.focus({ preventScroll: true });
+      return;
+    }
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+    }
+
+    var entry = question.entry;
+    var correct = checkDictation(entry, question.ask, raw);
+    commitAnswer(question, correct);
+
+    input.disabled = true;
+    var submit = $('#dict-submit');
+    if (submit) submit.disabled = true;
+    var clear = $('#dict-clear');
+    if (clear) clear.disabled = true;
+
+    var shown = String(raw).trim();
+    if (shown.length > 24) shown = shown.slice(0, 24) + '…';
+    var canonicalDetail =
+      question.kind === 'kana'
+        ? entry.romaji + ' 对应 ' + entry.char
+        : entry.char + ' 读作 ' + entry.romaji;
+    var detail = correct ? canonicalDetail : '你输入：' + (shown || '（空）') + ' · ' + canonicalDetail;
+    var scriptHint = scriptHintFor(entry, raw, question.ask);
+    var confusableHint = getConfusableHint(entry) || shortAnalysis(entry);
+    var hint = scriptHint ? scriptHint + ' ' + confusableHint : confusableHint;
+
+    renderFeedback(question, raw, correct, { detail: detail, hint: hint });
+    var nextButton = $('#next-btn');
+    if (nextButton) nextButton.focus({ preventScroll: true });
+  }
+
+  function clearDictInput() {
+    var quiz = app.quiz;
+    var input = $('#dict-input');
+    if (!input || input.disabled || (quiz && quiz.locked)) return;
+    input.value = '';
+    var errorEl = $('#dict-error');
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+    }
+    input.focus({ preventScroll: true });
+  }
+
+  function renderFeedback(question, value, correct, meta) {
+    meta = meta || {};
+    var quiz = app.quiz;
+    var entry = question.entry;
+    var base =
+      question.kind === 'kana' ? entry.char + '（' + entry.romaji + '）' : entry.romaji;
+    var detail =
+      question.kind === 'kana'
+        ? entry.romaji + ' 对应 ' + entry.char
+        : entry.char + ' 读作 ' + entry.romaji;
+    if (meta.detail) detail = meta.detail;
+    var note = entry.note ? ' · ' + entry.note : '';
+    var hint = meta.hint !== undefined ? meta.hint : shortAnalysis(entry);
+    var last = quiz.index >= quiz.queue.length - 1;
+    var aliases = '';
+    if (question.ask === 'dict-kana2romaji') {
+      aliases = '<p class="feedback-aliases">可接受写法：' + esc(acceptedRomaji(entry).join(' / ')) + '</p>';
+    }
+    var hintHTML = hint && !correct ? '<p class="feedback-hint">' + esc(hint) + '</p>' : '';
+
+    $('#feedback-slot').innerHTML =
+      '<div class="quiz-footer">' +
+      '<div class="feedback ' + (correct ? 'is-correct' : 'is-wrong') + '" role="status">' +
+      '<span class="feedback-icon" aria-hidden="true">' + (correct ? '✓' : '✕') + '</span>' +
+      '<div><strong>' + (correct ? '答对了！' : '正确答案：' + esc(base)) + '</strong>' +
+      '<p>' + esc(detail) + esc(note) + '</p>' + aliases + hintHTML + '</div>' +
+      '</div>' +
+      '<button type="button" class="btn btn-primary next-btn" id="next-btn">' +
+      (last ? '查看结果' : '下一题') + ' <span class="kbd">Enter</span>' +
+      '</button>' +
+      '</div>';
+  }
+
+  function nextQuestion() {
+    var quiz = app.quiz;
+    if (!quiz || !quiz.locked) return;
+    if (quiz.index >= quiz.queue.length - 1) {
+      finishQuiz();
+      return;
+    }
+    quiz.index += 1;
+    quiz.locked = false;
+    renderQuestion();
+    scrollToScreen('#quiz-screen');
+  }
+
+  function finishQuiz() {
+    var quiz = app.quiz;
+    if (!quiz || quiz.finished) return;
+    quiz.finished = true;
+    stopTimer();
+    var total = quiz.queue.length;
+    var accuracy = total ? Math.round((quiz.score / total) * 100) : 0;
+    var elapsed = Math.max(1, Date.now() - quiz.startedAt);
+    var modeStats = ensureModeStats(quiz.mode);
+    modeStats.sessions += 1;
+    modeStats.bestAccuracy = Math.max(modeStats.bestAccuracy, accuracy);
+    store.stats.sessions += 1;
+    var record = addRecord(quiz.wrongMode ? 'review' : quiz.mode, {
+      timeMs: elapsed,
+      accuracy: accuracy,
+      detail: quiz.detail
+    });
+    quiz.record = record;
+    quiz.elapsed = elapsed;
+    saveStore();
+
+    app.practiceScreen = 'result';
+    renderResult(quiz, accuracy, elapsed, record);
+    syncPracticeScreen();
+    renderPracticeSettings();
+    scrollToScreen('#quiz-screen');
+  }
+
+  function renderResult(quiz, accuracy, elapsed, record) {
+    var title;
+    var message;
+    if (accuracy === 100) {
+      title = '全对，漂亮！';
+      message = '这一组没有错题，保持这个节奏。';
+    } else if (accuracy >= 80) {
+      title = '练得很稳';
+      message = '只差一点点，再练一轮就熟了。';
+    } else if (accuracy >= 60) {
+      title = '基础已经成形';
+      message = '把错题多读几遍，很快就能记住。';
+    } else {
+      title = '慢慢来，会记住的';
+      message = '先看着罗马音读几遍，再挑战一轮。';
+    }
+
+    var mistakesHTML = quiz.mistakes.length
+      ? '<div class="result-mistakes"><h3>本轮错题</h3><div class="mistake-chips">' +
+        quiz.mistakes
+          .map(function (entry) {
+            return (
+              '<span class="mistake-chip">' + esc(entry.char) +
+              '<small>' + esc(entry.romaji) + '</small></span>'
+            );
+          })
+          .join('') +
+        '</div></div>'
+      : '<div class="result-perfect">✓ 本轮全部答对，没有新增错题</div>';
+
+    $('#quiz-screen').innerHTML =
+      '<div class="quiz-wrap">' +
+      '<div class="quiz-card">' +
+      '<div class="result">' +
+      '<div class="result-ring" style="--pct:' + accuracy + '">' +
+      '<div class="result-ring-inner"><strong>' + accuracy + '%</strong><span>正确率</span></div>' +
+      '</div>' +
+      stampMarkup(accuracy) +
+      '<h2>' + esc(title) + '</h2>' +
+      '<p class="result-sub">' + esc(message) + '</p>' +
+      (record && record.newRecord ? '<div class="new-record">NEW · 个人最快用时</div>' : '') +
+      '<div class="result-stats">' +
+      '<div><strong>' + quiz.score + ' / ' + quiz.queue.length + '</strong><span>答对题数</span></div>' +
+      '<div><strong>' + quiz.bestStreak + '</strong><span>最佳连对</span></div>' +
+      '<div><strong>' + quiz.mistakes.length + '</strong><span>本轮错题</span></div>' +
+      '<div><strong>' + formatDuration(elapsed) + '</strong><span>用时</span></div>' +
+      '</div>' +
+      mistakesHTML +
+      '<div class="result-actions">' +
+      '<button type="button" class="btn btn-primary" data-action="retry">再练一次</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="back">返回练习</button>' +
+      '</div>' +
+      '</div></div></div>';
+  }
+
+  function backToSetup() {
+    stopTimer();
+    app.quiz = null;
+    app.practiceScreen = 'setup';
+    syncPracticeScreen();
+    renderPracticeSettings();
+  }
+
+  function exitQuiz() {
+    stopTimer();
+    app.quiz = null;
+    app.practiceScreen = 'setup';
+    syncPracticeScreen();
+    renderPracticeSettings();
+    toast('已退出本次练习');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  /* ---------------- Flashcards ---------------- */
+
+  function startFlash(mode) {
+    var prefs = store.prefs;
+    var isReview = mode === 'review';
+    var onlyUnknown = mode === true;
+    var pool;
+    var detail;
+    var headerSub;
+
+    if (isReview) {
+      var ids = store.reviewQueue.slice();
+      ALL.forEach(function (entry) {
+        if (getMastery(entry.id) === 'review' && ids.indexOf(entry.id) === -1) ids.push(entry.id);
+      });
+      pool = ids
+        .map(function (id) {
+          return BY_ID[id];
+        })
+        .filter(function (entry) {
+          return entry && getMastery(entry.id) === 'review';
+        });
+      if (!pool.length) {
+        toast('复习队列是空的，先在闪卡里把不熟的假名标为「再练」');
+        return;
+      }
+      headerSub = '集中复习 · 共 ' + pool.length + ' 张';
+      detail = '复习队列 · ' + pool.length + ' 张';
+    } else {
+      var scopeText = prefs.scope === 'all' ? '全部' : KANA.typeMeta[prefs.scope].label;
+      var scriptText = prefs.practiceScript === 'mixed' ? '混合' : SCRIPT_LABEL[prefs.practiceScript];
+      pool = KANA.getEntries(prefs.practiceScript, prefs.scope);
+      if (onlyUnknown) {
+        pool = pool.filter(function (entry) {
+          return getMastery(entry.id) !== 'known';
+        });
+      }
+      if (!pool.length) {
+        toast(onlyUnknown ? '这个范围里的假名都已经掌握了' : '这个范围里还没有可练习的假名');
+        return;
+      }
+      headerSub = scriptText + ' · ' + scopeText;
+      detail = headerSub + ' · ' + pool.length + ' 张';
+    }
+
+    app.flash = {
+      queue: isReview ? pool.slice() : shuffle(pool),
+      total: pool.length,
+      known: 0,
+      flipped: false,
+      startedAt: Date.now(),
+      elapsed: 0,
+      record: null,
+      mode: isReview ? 'review' : onlyUnknown ? 'unknown' : 'all',
+      headerSub: headerSub,
+      detail: detail
+    };
+    app.practiceScreen = 'flash';
+    switchView('practice', true);
+    syncPracticeScreen();
+    renderFlash();
+    startTimer(app.flash.startedAt);
+    scrollToScreen('#flash-screen');
+  }
+
+  function renderFlash() {
+    var flash = app.flash;
+    if (!flash) return;
+    if (!flash.queue.length) {
+      renderFlashSummary();
+      return;
+    }
+
+    var entry = flash.queue[0];
+    var progress = flash.total ? Math.round((flash.known / flash.total) * 100) : 0;
+    var knownTotal = countKnown();
+    var mastery = getMastery(entry.id);
+    var isReview = flash.mode === 'review';
+    var title = isReview ? '复习队列' : '闪卡记忆';
+    var sub = isReview ? '集中复习 · 共 ' + flash.total + ' 张' : flash.headerSub;
+
+    $('#flash-screen').innerHTML =
+      '<div class="flash-wrap">' +
+      '<div class="quiz-card">' +
+      '<div class="quiz-top">' +
+      '<button type="button" class="icon-btn" id="flash-exit" aria-label="退出闪卡">' + ICON.back + '</button>' +
+      '<div class="quiz-progress-info"><strong>' + title + '</strong><span>' + esc(sub) + '</span></div>' +
+      '<div class="quiz-score">已掌握 <b>' + flash.known + '</b> / ' + flash.total + '</div>' +
+      '</div>' +
+      '<div class="progress-track"><div class="progress-bar" style="width:' + progress + '%"></div></div>' +
+      '<div class="flash-status"><span>剩余 <strong>' + flash.queue.length + '</strong> 张</span><span>用时 <b id="flash-timer">00:00</b></span><span>累计掌握 ' + knownTotal + ' / ' + ALL.length + '</span></div>' +
+      '<div class="flash-scene">' +
+      '<div class="flash-scene-head"><span class="flash-mastery-badge is-' + mastery + '" data-state="' + mastery + '">' + masteryLabel(mastery) + '</span></div>' +
+      '<button type="button" class="flash-card" id="flash-card" data-entry-id="' + escAttr(entry.id) + '" data-mastery="' + mastery + '" aria-label="' + escAttr(entry.char + '，点击翻转查看罗马音') + '">' +
+      '<span class="flash-face flash-front">' +
+      '<span class="flash-kana">' + esc(entry.char) + '</span>' +
+      '<span class="flash-hint">点击翻转</span>' +
+      '</span>' +
+      '<span class="flash-face flash-back">' +
+      '<span class="flash-tag">' + esc(TYPE_LABEL[entry.type]) + ' · ' + esc(entry.row) + '</span>' +
+      '<span class="flash-romaji">' + esc(entry.romaji) + '</span>' +
+      '<span class="flash-back-note">' + esc(entry.note || '读准罗马音，再记字形') + '</span>' +
+      '</span>' +
+      '</button>' +
+      '</div>' +
+      '<div class="flash-actions" id="flash-actions">' +
+      '<button type="button" class="btn btn-ghost" id="flash-again">✗ 再练 <span class="kbd">1</span></button>' +
+      '<button type="button" class="btn btn-primary" id="flash-known">✓ 会了 <span class="kbd">2</span></button>' +
+      '</div>' +
+      '<p class="flash-tip">翻开卡片后自评：会了记为已掌握，再练会进入复习队列</p>' +
+      '</div></div>';
+
+    flash.flipped = false;
+    updateTimerLabels();
+  }
+
+  function flipFlash() {
+    var flash = app.flash;
+    if (!flash || !flash.queue.length || flash.flipped) return;
+    flash.flipped = true;
+    var card = $('#flash-card');
+    var actions = $('#flash-actions');
+    if (card) card.classList.add('is-flipped');
+    if (actions) actions.classList.add('is-ready');
+  }
+
+  function flashAgain() {
+    var flash = app.flash;
+    if (!flash || !flash.flipped || !flash.queue.length) return;
+    var entry = flash.queue.shift();
+    setMastery(entry.id, 'review');
+    saveStore();
+    flash.queue.push(entry);
+    flash.flipped = false;
+    refreshChartCell(entry.id);
+    renderPracticeSettings();
+    renderFlash();
+  }
+
+  function flashKnown() {
+    var flash = app.flash;
+    if (!flash || !flash.flipped || !flash.queue.length) return;
+    var entry = flash.queue.shift();
+    setMastery(entry.id, 'known');
+    flash.known += 1;
+    saveStore();
+    refreshChartCell(entry.id);
+    renderPracticeSettings();
+    flash.flipped = false;
+    if (!flash.queue.length) {
+      if (!flash.record) {
+        flash.elapsed = Math.max(1, Date.now() - flash.startedAt);
+        stopTimer();
+        if (flash.mode !== 'review') {
+          flash.record = addRecord('flash', {
+            timeMs: flash.elapsed,
+            accuracy: 100,
+            detail: flash.detail
+          });
+        }
+        playTone('finish');
+      }
+      renderFlashSummary();
+    } else {
+      renderFlash();
+    }
+  }
+
+  function renderFlashSummary() {
+    var flash = app.flash;
+    if (!flash) return;
+    var progress = flash.total ? Math.round((flash.known / flash.total) * 100) : 0;
+    var knownTotal = countKnown();
+    var reviewCount = countReview();
+    var remaining = KANA.getEntries(store.prefs.practiceScript, store.prefs.scope).filter(function (entry) {
+      return getMastery(entry.id) !== 'known';
+    });
+
+    $('#flash-screen').innerHTML =
+      '<div class="flash-wrap">' +
+      '<div class="quiz-card">' +
+      '<div class="flash-summary">' +
+      '<div class="result-ring" style="--pct:' + progress + '">' +
+      '<div class="result-ring-inner"><strong>' + flash.known + '</strong><span>本组记住</span></div>' +
+      '</div>' +
+      stampMarkup(progress) +
+      '<h2>这一组过完了</h2>' +
+      '<p class="result-sub">本组共 ' + flash.total + ' 张，记住 ' + flash.known + ' 张；累计掌握 ' + knownTotal + ' / ' + ALL.length + ' 个假名。</p>' +
+      (reviewCount
+        ? '<p class="flash-summary-review">还有 ' + reviewCount + ' 个假名在复习队列，可以继续巩固。</p>'
+        : '') +
+      (flash.record && flash.record.newRecord ? '<div class="new-record">NEW · 个人最快用时</div>' : '') +
+      '<div class="result-stats">' +
+      '<div><strong>' + formatDuration(flash.elapsed) + '</strong><span>用时</span></div>' +
+      '<div><strong>' + flash.known + ' / ' + flash.total + '</strong><span>本组记住</span></div>' +
+      '<div><strong>' + progress + '%</strong><span>完成度</span></div>' +
+      '</div>' +
+      '<div class="result-actions" style="margin-top:20px">' +
+      (remaining.length
+        ? '<button type="button" class="btn btn-primary" data-flash="unknown">继续练未掌握（' + remaining.length + '）</button>'
+        : '') +
+      (reviewCount
+        ? '<button type="button" class="btn btn-soft" data-flash="review">复习待复习（' + reviewCount + '）</button>'
+        : '') +
+      (flash.mode !== 'review' || reviewCount
+        ? '<button type="button" class="btn btn-soft" data-flash="restart">再来一组</button>'
+        : '') +
+      '<button type="button" class="btn btn-ghost" data-flash="back">返回练习</button>' +
+      '</div>' +
+      '</div></div></div>';
+  }
+
+  function exitFlash() {
+    stopTimer();
+    app.flash = null;
+    app.practiceScreen = 'setup';
+    syncPracticeScreen();
+    renderPracticeSettings();
+    toast('已结束闪卡练习');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  /* ---------------- Memory match ---------------- */
+
+  function startMemory() {
+    var prefs = store.prefs;
+    var level = MEMORY_LEVELS[prefs.memoryLevel] || MEMORY_LEVELS['4x3'];
+    var pool = uniqueByRomaji(KANA.getEntries(prefs.practiceScript, prefs.scope));
+    if (pool.length < level.pairs) {
+      toast('当前范围只有 ' + pool.length + ' 组读音，不够 ' + level.label + ' 翻牌，请换一个范围');
+      return;
+    }
+    var scopeText = prefs.scope === 'all' ? '全部' : KANA.typeMeta[prefs.scope].label;
+    var scriptText = prefs.practiceScript === 'mixed' ? '混合' : SCRIPT_LABEL[prefs.practiceScript];
+    var key = 'memory:' + level.key + ':' + prefs.practiceScript + ':' + prefs.scope;
+    var picked = pickFresh(pool, level.pairs, key);
+    var cards = [];
+    picked.forEach(function (entry) {
+      cards.push({
+        pairId: entry.id,
+        kind: 'kana',
+        text: entry.char,
+        entry: entry,
+        flipped: false,
+        matched: false
+      });
+      cards.push({
+        pairId: entry.id,
+        kind: 'romaji',
+        text: entry.romaji,
+        entry: entry,
+        flipped: false,
+        matched: false
+      });
+    });
+
+    app.memory = {
+      level: level,
+      cards: shuffle(cards),
+      flipped: [],
+      matched: 0,
+      moves: 0,
+      errors: 0,
+      locked: false,
+      finished: false,
+      startedAt: Date.now(),
+      elapsed: 0,
+      record: null,
+      detail: level.label + ' · ' + scriptText + ' · ' + scopeText
+    };
+    app.practiceScreen = 'memory';
+    switchView('practice', true);
+    syncPracticeScreen();
+    renderMemory();
+    startTimer(app.memory.startedAt);
+    scrollToScreen('#memory-screen');
+  }
+
+  function renderMemory() {
+    var memory = app.memory;
+    if (!memory) return;
+    var level = memory.level;
+    var progress = level.pairs ? Math.round((memory.matched / level.pairs) * 100) : 0;
+    var scriptText = store.prefs.practiceScript === 'mixed' ? '混合' : SCRIPT_LABEL[store.prefs.practiceScript];
+    var scopeText = store.prefs.scope === 'all' ? '全部' : KANA.typeMeta[store.prefs.scope].label;
+
+    var cardsHTML = memory.cards
+      .map(function (card, index) {
+        var front =
+          card.kind === 'kana'
+            ? '<span class="memory-kana">' + esc(card.text) + '</span><span class="memory-kind">假名</span>'
+            : '<span class="memory-romaji">' + esc(card.text) + '</span><span class="memory-kind">罗马音</span>';
+        return (
+          '<button type="button" class="memory-card" data-index="' + index + '" data-pair="' +
+          escAttr(card.pairId) + '" data-kind="' + card.kind + '" aria-label="第 ' + (index + 1) +
+          ' 张卡，背面朝上">' +
+          '<span class="memory-card-inner">' +
+          '<span class="memory-face memory-back"><span class="memory-back-mark">かな</span></span>' +
+          '<span class="memory-face memory-front">' + front + '</span>' +
+          '</span></button>'
+        );
+      })
+      .join('');
+
+    $('#memory-screen').innerHTML =
+      '<div class="memory-wrap">' +
+      '<div class="quiz-card">' +
+      '<div class="quiz-top">' +
+      '<button type="button" class="icon-btn" id="memory-exit" aria-label="退出翻牌">' + ICON.back + '</button>' +
+      '<div class="quiz-progress-info"><strong>配对翻牌</strong><span>' + esc(level.label) + ' · ' +
+      level.pairs + ' 对 · ' + esc(scriptText) + ' · ' + esc(scopeText) + '</span></div>' +
+      '<div class="quiz-score"><b id="memory-timer">00:00</b> 用时</div>' +
+      '</div>' +
+      '<div class="progress-track"><div class="progress-bar" id="memory-progress-bar" style="width:' + progress + '%"></div></div>' +
+      '<div class="memory-hud">' +
+      '<span>步数 <b id="memory-moves">' + memory.moves + '</b></span>' +
+      '<span>错误 <b id="memory-errors">' + memory.errors + '</b></span>' +
+      '<span>已配对 <b id="memory-pairs">' + memory.matched + '</b> / ' + level.pairs + '</span>' +
+      '</div>' +
+      '<div class="memory-board" id="memory-board" style="--cols:' + level.cols + '">' + cardsHTML + '</div>' +
+      '<p class="memory-tip">翻开两张，把假名和罗马音配成一对；配对成功会锁定，配错会自动翻回。</p>' +
+      '</div></div>';
+  }
+
+  function updateMemoryHud() {
+    var memory = app.memory;
+    if (!memory) return;
+    var moves = $('#memory-moves');
+    var errors = $('#memory-errors');
+    var pairs = $('#memory-pairs');
+    var bar = $('#memory-progress-bar');
+    if (moves) moves.textContent = memory.moves;
+    if (errors) errors.textContent = memory.errors;
+    if (pairs) pairs.textContent = memory.matched;
+    if (bar) bar.style.width = Math.round((memory.matched / memory.level.pairs) * 100) + '%';
+  }
+
+  function memoryCardElement(index) {
+    return document.querySelector('.memory-card[data-index="' + index + '"]');
+  }
+
+  function resetMemoryCard(index) {
+    var card = app.memory && app.memory.cards[index];
+    if (!card) return;
+    card.flipped = false;
+    var el = memoryCardElement(index);
+    if (el) {
+      el.classList.remove('is-flipped', 'is-wrong');
+      el.setAttribute('aria-label', '第 ' + (index + 1) + ' 张卡，背面朝上');
+    }
+  }
+
+  function flipMemory(index) {
+    var memory = app.memory;
+    if (!memory || memory.locked || memory.finished) return;
+    var card = memory.cards[index];
+    if (!card || card.matched || card.flipped) return;
+
+    card.flipped = true;
+    memory.flipped.push(index);
+    var el = memoryCardElement(index);
+    if (el) {
+      el.classList.add('is-flipped');
+      el.setAttribute(
+        'aria-label',
+        card.kind === 'kana' ? '假名 ' + card.text : '罗马音 ' + card.text
+      );
+    }
+    if (memory.flipped.length < 2) return;
+
+    memory.moves += 1;
+    var first = memory.cards[memory.flipped[0]];
+    var second = memory.cards[memory.flipped[1]];
+    if (first.pairId === second.pairId) {
+      first.matched = true;
+      second.matched = true;
+      memory.matched += 1;
+      memory.flipped.forEach(function (cardIndex) {
+        var cardEl = memoryCardElement(cardIndex);
+        if (cardEl) cardEl.classList.add('is-matched');
+      });
+      memory.flipped = [];
+      updateMemoryHud();
+      if (memory.matched >= memory.level.pairs) {
+        memory.locked = true;
+        window.setTimeout(finishMemory, 520);
+      }
+    } else {
+      memory.errors += 1;
+      memory.locked = true;
+      var indexes = memory.flipped.slice();
+      indexes.forEach(function (cardIndex) {
+        var cardEl = memoryCardElement(cardIndex);
+        if (cardEl) cardEl.classList.add('is-wrong');
+      });
+      updateMemoryHud();
+      window.setTimeout(function () {
+        if (!app.memory || app.memory !== memory) return;
+        indexes.forEach(resetMemoryCard);
+        memory.flipped = [];
+        memory.locked = false;
+      }, 850);
+    }
+  }
+
+  function finishMemory() {
+    var memory = app.memory;
+    if (!memory || memory.finished) return;
+    memory.finished = true;
+    stopTimer();
+    memory.elapsed = Math.max(1, Date.now() - memory.startedAt);
+    var accuracy = memory.moves ? Math.round((memory.matched / memory.moves) * 100) : 0;
+    memory.record = addRecord('memory:' + memory.level.key, {
+      timeMs: memory.elapsed,
+      accuracy: accuracy,
+      detail: memory.detail
+    });
+    renderMemorySummary();
+    scrollToScreen('#memory-screen');
+  }
+
+  function renderMemorySummary() {
+    var memory = app.memory;
+    if (!memory) return;
+    var accuracy = memory.moves ? Math.round((memory.matched / memory.moves) * 100) : 0;
+    $('#memory-screen').innerHTML =
+      '<div class="memory-wrap">' +
+      '<div class="quiz-card">' +
+      '<div class="memory-summary">' +
+      '<div class="result-ring" style="--pct:' + accuracy + '">' +
+      '<div class="result-ring-inner"><strong>' + accuracy + '%</strong><span>配对率</span></div>' +
+      '</div>' +
+      '<h2>全部配对！</h2>' +
+      '<p class="result-sub">' + esc(memory.level.label) + ' · ' + memory.level.pairs + ' 对 · 用时 ' +
+      formatDuration(memory.elapsed) + '，共 ' + memory.moves + ' 步。</p>' +
+      (memory.record && memory.record.newRecord ? '<div class="new-record">NEW · 个人最快用时</div>' : '') +
+      '<div class="result-stats">' +
+      '<div><strong>' + formatDuration(memory.elapsed) + '</strong><span>用时</span></div>' +
+      '<div><strong>' + memory.moves + '</strong><span>步数</span></div>' +
+      '<div><strong>' + memory.errors + '</strong><span>错误次数</span></div>' +
+      '</div>' +
+      '<div class="result-actions" style="margin-top:20px">' +
+      '<button type="button" class="btn btn-primary" data-memory="restart">再来一局</button>' +
+      '<button type="button" class="btn btn-ghost" data-memory="back">返回练习</button>' +
+      '</div>' +
+      '</div></div></div>';
+  }
+
+  function exitMemory() {
+    stopTimer();
+    app.memory = null;
+    app.practiceScreen = 'setup';
+    syncPracticeScreen();
+    renderPracticeSettings();
+    toast('已退出配对翻牌');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  /* ---------------- Build game ---------------- */
+
+  function buildTileById(build, id) {
+    for (var i = 0; i < build.tiles.length; i += 1) {
+      if (build.tiles[i].id === id) return build.tiles[i];
+    }
+    return null;
+  }
+
+  function startBuild() {
+    app.build = {
+      words: shuffle(BUILD_WORDS).slice(0, 5),
+      index: 0,
+      score: 0,
+      firstTry: 0,
+      wrongAttempts: 0,
+      totalWrong: 0,
+      tiles: [],
+      slots: [],
+      locked: false,
+      currentSolved: false,
+      lastGain: 0,
+      feedback: null,
+      finished: false,
+      startedAt: Date.now(),
+      elapsed: 0,
+      record: null
+    };
+    app.lesson = null;
+    initBuildWord();
+    app.practiceScreen = 'build';
+    renderBuild();
+    switchView('practice', true);
+    syncPracticeScreen();
+    startTimer(app.build.startedAt);
+    scrollToScreen('#build-screen');
+  }
+
+  function initBuildWord() {
+    var build = app.build;
+    if (!build) return;
+    var word = build.words[build.index];
+    var tiles = word.chunks.concat(word.distractors).map(function (text, index) {
+      return { id: index, text: text, used: false };
+    });
+    build.tiles = shuffle(tiles);
+    build.slots = [];
+    build.wrongAttempts = 0;
+    build.currentSolved = false;
+    build.lastGain = 0;
+    build.feedback = null;
+  }
+
+  function renderBuild() {
+    var build = app.build;
+    if (!build) return;
+    if (build.finished) {
+      renderBuildSummary();
+      return;
+    }
+    var word = build.words[build.index];
+    var total = build.words.length;
+    var progress = Math.round((build.index / total) * 100);
+    var slotsHTML = '';
+    var i;
+    for (i = 0; i < word.chunks.length; i += 1) {
+      var slotTileId = build.slots[i];
+      if (slotTileId !== undefined && slotTileId !== null) {
+        var slotTile = buildTileById(build, slotTileId);
+        slotsHTML +=
+          '<button type="button" class="build-slot is-filled" data-slot="' + i + '" data-tile="' + slotTileId +
+          '" aria-label="撤回第 ' + (i + 1) + ' 块 ' + escAttr(slotTile ? slotTile.text : '') + '">' +
+          '<span class="build-slot-text">' + esc(slotTile ? slotTile.text : '') + '</span></button>';
+      } else {
+        slotsHTML +=
+          '<span class="build-slot is-empty" data-slot="' + i + '" aria-label="空槽 ' + (i + 1) + '"></span>';
+      }
+    }
+    var solved = build.currentSolved;
+    var bankHTML = build.tiles
+      .map(function (tile) {
+        return (
+          '<button type="button" class="build-tile' + (tile.used ? ' is-used' : '') + '" data-tile="' + tile.id +
+          '" data-text="' + escAttr(tile.text) + '"' + (tile.used || solved ? ' disabled' : '') + '>' +
+          esc(tile.text) + '</button>'
+        );
+      })
+      .join('');
+    var feedbackHTML = '';
+    if (build.feedback) {
+      feedbackHTML =
+        '<div class="build-feedback ' + (build.feedback.type === 'correct' ? 'is-correct' : 'is-wrong') + '" role="status">' +
+        '<strong>' + esc(build.feedback.title) + '</strong>' +
+        '<p>' + esc(build.feedback.text) + '</p>' +
+        (build.feedback.tip ? '<p class="feedback-hint">' + esc(build.feedback.tip) + '</p>' : '') +
+        '</div>';
+    }
+    var slotsFull = build.slots.length === word.chunks.length;
+
+    $('#build-screen').innerHTML =
+      '<div class="build-wrap">' +
+      '<div class="quiz-card build-card">' +
+      '<div class="quiz-top">' +
+      '<button type="button" class="icon-btn" id="build-exit" aria-label="退出假名拼合">' + ICON.back + '</button>' +
+      '<div class="quiz-progress-info"><strong>假名拼合</strong><span>第 ' + (build.index + 1) + ' / ' + total + ' 题 · 拼出目标读音</span></div>' +
+      '<div class="quiz-score"><b id="build-timer">00:00</b> 用时</div>' +
+      '</div>' +
+      '<div class="progress-track"><div class="progress-bar" style="width:' + progress + '%"></div></div>' +
+      '<div class="build-hud">' +
+      '<span>得分 <b id="build-score">' + build.score + '</b></span>' +
+      '<span>一次拼对 <b id="build-attempts">' + build.firstTry + '</b> / ' + total + '</span>' +
+      '<span>本题已错 <b id="build-wrong">' + build.wrongAttempts + '</b></span>' +
+      '</div>' +
+      '<div class="build-target" id="build-target" data-word-index="' + build.index +
+      '" data-kana="' + escAttr(word.kana) + '" data-romaji="' + escAttr(word.romaji) +
+      '" data-chunks="' + escAttr(word.chunks.join('|')) + '">' +
+      '<span class="build-target-label">目标读音</span>' +
+      '<strong class="build-target-romaji">' + esc(word.romaji) + '</strong>' +
+      '<span class="build-target-meaning">' + esc(word.meaning) + ' · 共 ' + word.chunks.length + ' 块</span>' +
+      '<p class="build-target-hint">点击下方词块拼出「' + esc(word.meaning) + '」的假名读音；点答案槽可撤回。</p>' +
+      '</div>' +
+      '<div class="build-slots" id="build-slots" aria-label="答案槽">' + slotsHTML + '</div>' +
+      '<div class="build-bank" id="build-bank" aria-label="词块">' + bankHTML + '</div>' +
+      '<div class="build-actions">' +
+      '<button type="button" class="btn btn-primary" id="build-check"' + (solved || !slotsFull ? ' disabled' : '') + '>检查拼合</button>' +
+      '<button type="button" class="btn btn-ghost" id="build-clear"' + (solved || !build.slots.length ? ' disabled' : '') + '>清空槽位</button>' +
+      (solved
+        ? '<button type="button" class="btn btn-primary" id="build-next">' +
+          (build.index >= total - 1 ? '查看结果' : '下一题') + ' <span class="kbd">Enter</span></button>'
+        : '') +
+      '</div>' +
+      '<div class="build-feedback-slot" aria-live="polite">' + feedbackHTML + '</div>' +
+      '</div></div>';
+    updateTimerLabels();
+  }
+
+  function selectBuildTile(id) {
+    var build = app.build;
+    if (!build || build.finished || build.locked || build.currentSolved) return;
+    var tile = buildTileById(build, id);
+    if (!tile || tile.used) return;
+    var word = build.words[build.index];
+    if (build.slots.length >= word.chunks.length) return;
+    tile.used = true;
+    build.slots.push(tile.id);
+    renderBuild();
+  }
+
+  function removeBuildSlot(index) {
+    var build = app.build;
+    if (!build || build.finished || build.currentSolved) return;
+    if (index < 0 || index >= build.slots.length) return;
+    var tileId = build.slots[index];
+    build.slots.splice(index, 1);
+    var tile = buildTileById(build, tileId);
+    if (tile) tile.used = false;
+    renderBuild();
+  }
+
+  function clearBuildSlots() {
+    var build = app.build;
+    if (!build || build.finished || build.currentSolved) return;
+    build.slots.forEach(function (tileId) {
+      var tile = buildTileById(build, tileId);
+      if (tile) tile.used = false;
+    });
+    build.slots = [];
+    renderBuild();
+  }
+
+  function checkBuild() {
+    var build = app.build;
+    if (!build || build.finished || build.currentSolved) return;
+    var word = build.words[build.index];
+    if (build.slots.length !== word.chunks.length) return;
+    var answer = build.slots.map(function (tileId) {
+      var tile = buildTileById(build, tileId);
+      return tile ? tile.text : '';
+    });
+    var correct = answer.every(function (text, index) {
+      return text === word.chunks[index];
+    });
+    if (correct) {
+      var gained = build.wrongAttempts === 0 ? 10 : Math.max(2, 10 - build.wrongAttempts * 4);
+      build.score += gained;
+      build.lastGain = gained;
+      build.currentSolved = true;
+      if (build.wrongAttempts === 0) build.firstTry += 1;
+      build.feedback = {
+        type: 'correct',
+        title: '拼对了！+' + gained + ' 分',
+        text: word.kana + ' = ' + word.chunks.join(' + ') + '（' + word.romaji + ' · ' + word.meaning + '）',
+        tip: word.tip
+      };
+      playTone('default');
+    } else {
+      build.wrongAttempts += 1;
+      build.totalWrong += 1;
+      build.feedback = {
+        type: 'wrong',
+        title: '还不对，再检查一下',
+        text: '注意小假名、促音 っ 和浊点 ゛：点答案槽可以撤回词块，重新挑选。',
+        tip: ''
+      };
+      playTone('wrong');
+    }
+    renderBuild();
+  }
+
+  function nextBuild() {
+    var build = app.build;
+    if (!build || !build.currentSolved) return;
+    if (build.index >= build.words.length - 1) {
+      finishBuild();
+      return;
+    }
+    build.index += 1;
+    initBuildWord();
+    renderBuild();
+    scrollToScreen('#build-screen');
+  }
+
+  function finishBuild() {
+    var build = app.build;
+    if (!build || build.finished) return;
+    build.finished = true;
+    stopTimer();
+    build.elapsed = Math.max(1, Date.now() - build.startedAt);
+    var maxScore = build.words.length * 10;
+    var accuracy = maxScore ? Math.round((build.score / maxScore) * 100) : 0;
+    build.record = addRecord('build', {
+      timeMs: build.elapsed,
+      accuracy: accuracy,
+      detail: build.words.length + ' 题 · 假名拼合'
+    });
+    playTone('finish');
+    renderBuildSummary();
+    scrollToScreen('#build-screen');
+  }
+
+  function renderBuildSummary() {
+    var build = app.build;
+    if (!build) return;
+    var maxScore = build.words.length * 10;
+    var accuracy = maxScore ? Math.round((build.score / maxScore) * 100) : 0;
+    $('#build-screen').innerHTML =
+      '<div class="build-wrap">' +
+      '<div class="quiz-card">' +
+      '<div class="build-summary">' +
+      '<div class="result-ring" style="--pct:' + accuracy + '">' +
+      '<div class="result-ring-inner"><strong>' + accuracy + '%</strong><span>得分率</span></div>' +
+      '</div>' +
+      stampMarkup(accuracy) +
+      '<h2>拼合完成！</h2>' +
+      '<p class="result-sub">' + build.words.length + ' 个词全部拼完：得分 ' + build.score + ' / ' + maxScore +
+      '，一次拼对 ' + build.firstTry + ' 题，用时 ' + formatDuration(build.elapsed) + '。</p>' +
+      (build.record && build.record.newRecord ? '<div class="new-record">NEW · 个人最快用时</div>' : '') +
+      '<div class="result-stats">' +
+      '<div><strong>' + formatDuration(build.elapsed) + '</strong><span>用时</span></div>' +
+      '<div><strong>' + build.score + ' / ' + maxScore + '</strong><span>得分</span></div>' +
+      '<div><strong>' + build.firstTry + ' / ' + build.words.length + '</strong><span>一次拼对</span></div>' +
+      '</div>' +
+      '<div class="result-actions" style="margin-top:20px">' +
+      '<button type="button" class="btn btn-primary" data-build="restart">再来一局</button>' +
+      '<button type="button" class="btn btn-ghost" data-build="back">返回练习</button>' +
+      '</div>' +
+      '</div></div></div>';
+  }
+
+  function exitBuild() {
+    stopTimer();
+    app.build = null;
+    app.practiceScreen = 'setup';
+    syncPracticeScreen();
+    renderPracticeSettings();
+    toast('已退出假名拼合');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function onBuildClick(event) {
+    if (event.target.closest('#build-exit')) {
+      exitBuild();
+      return;
+    }
+    var tile = event.target.closest('.build-tile[data-tile]');
+    if (tile && !tile.disabled) {
+      selectBuildTile(parseInt(tile.dataset.tile, 10));
+      return;
+    }
+    var slot = event.target.closest('.build-slot.is-filled[data-slot]');
+    if (slot) {
+      removeBuildSlot(parseInt(slot.dataset.slot, 10));
+      return;
+    }
+    if (event.target.closest('#build-clear')) {
+      clearBuildSlots();
+      return;
+    }
+    if (event.target.closest('#build-check')) {
+      checkBuild();
+      return;
+    }
+    if (event.target.closest('#build-next')) {
+      nextBuild();
+      return;
+    }
+    var actionButton = event.target.closest('[data-build]');
+    if (!actionButton) return;
+    if (actionButton.dataset.build === 'restart') startBuild();
+    else if (actionButton.dataset.build === 'back') exitBuild();
+  }
+
+  /* ---------------- Mini lessons ---------------- */
+
+  function lessonCells(lesson) {
+    var out = [];
+    if (!lesson) return out;
+    (lesson.rows || []).forEach(function (spec) {
+      (KANA.rows[spec.type] || []).forEach(function (row) {
+        if (row.label !== spec.label) return;
+        (row.cells || []).forEach(function (cell) {
+          if (!cell) return;
+          out.push({
+            h: cell.h,
+            k: cell.k,
+            r: cell.r,
+            note: cell.note || '',
+            row: row.label,
+            type: spec.type
+          });
+        });
+      });
+    });
+    return out;
+  }
+
+  function lessonEntries(lesson) {
+    var out = [];
+    lessonCells(lesson).forEach(function (cell) {
+      if (BY_ID['h:' + cell.h]) out.push(BY_ID['h:' + cell.h]);
+      if (BY_ID['k:' + cell.k]) out.push(BY_ID['k:' + cell.k]);
+    });
+    return out;
+  }
+
+  function buildLessonQuestions(lesson) {
+    var entries = shuffle(lessonEntries(lesson));
+    var seenChar = Object.create(null);
+    var picked = [];
+    entries.forEach(function (entry) {
+      if (picked.length >= 5) return;
+      if (seenChar[entry.char]) return;
+      seenChar[entry.char] = true;
+      picked.push(entry);
+    });
+    if (picked.length < 5) {
+      entries.forEach(function (entry) {
+        if (picked.length < 5 && picked.indexOf(entry) === -1) picked.push(entry);
+      });
+    }
+    var counts = { hira: Object.create(null), kata: Object.create(null) };
+    ALL.forEach(function (entry) {
+      counts[entry.script][entry.romaji] = (counts[entry.script][entry.romaji] || 0) + 1;
+    });
+    return picked.map(function (entry, index) {
+      var ask =
+        index % 2 === 1 && counts[entry.script][entry.romaji] === 1
+          ? 'dict-romaji2kana'
+          : 'dict-kana2romaji';
+      return { entry: entry, ask: ask };
+    });
+  }
+
+  function lessonAllInReview(lesson) {
+    var entries = lessonEntries(lesson);
+    if (!entries.length) return false;
+    return entries.every(function (entry) {
+      return getMastery(entry.id) === 'review';
+    });
+  }
+
+  function openLessonList() {
+    stopTimer();
+    app.lesson = null;
+    app.practiceScreen = 'lesson';
+    renderLessonList();
+    switchView('practice', true);
+    syncPracticeScreen();
+    scrollToScreen('#lesson-screen');
+  }
+
+  function renderLessonList() {
+    var doneCount = LESSONS.filter(function (lesson) {
+      return store.lessons[lesson.id] && store.lessons[lesson.id].done;
+    }).length;
+    var cardsHTML = LESSONS.map(function (lesson) {
+      var info = store.lessons[lesson.id];
+      var done = !!(info && info.done);
+      var cellsCount = lessonCells(lesson).length;
+      return (
+        '<button type="button" class="lesson-card" data-lesson-id="' + escAttr(lesson.id) + '">' +
+        '<span class="lesson-card-label">' + esc(lesson.label) + '</span>' +
+        '<span class="lesson-card-title">' + esc(lesson.title) + '</span>' +
+        '<span class="lesson-card-meta">' + cellsCount + ' 组假名 · ' + lesson.pitfalls.length + ' 个易错点</span>' +
+        '<span class="lesson-card-status' + (done ? ' is-done' : '') + '">' +
+        (done ? '已完成 ' + info.score + ' / ' + info.total : '未完成') +
+        '</span>' +
+        '</button>'
+      );
+    }).join('');
+
+    $('#lesson-screen').innerHTML =
+      '<div class="lesson-wrap">' +
+      '<div class="quiz-card lesson-list-card">' +
+      '<div class="quiz-top">' +
+      '<button type="button" class="icon-btn" id="lesson-exit" aria-label="退出微课">' + ICON.back + '</button>' +
+      '<div class="quiz-progress-info"><strong>单行微课</strong><span>按行或类别，每节 2 分钟</span></div>' +
+      '<div class="quiz-score">已完成 <b>' + doneCount + '</b> / ' + LESSONS.length + '</div>' +
+      '</div>' +
+      '<p class="lesson-list-intro">每节课包含：今日目标 → 拆音 / 说明 → 易错点 → 2 分钟小测 → 明日复习。</p>' +
+      '<div class="lesson-grid" id="lesson-grid">' + cardsHTML + '</div>' +
+      '</div></div>';
+  }
+
+  function openLesson(id) {
+    var lesson = LESSON_BY_ID[id];
+    if (!lesson) return;
+    stopTimer();
+    app.lesson = {
+      lesson: lesson,
+      questions: buildLessonQuestions(lesson),
+      qIndex: 0,
+      score: 0,
+      locked: false,
+      feedback: null,
+      finished: false,
+      startedAt: Date.now(),
+      elapsed: 0,
+      record: null,
+      reviewAdded: false
+    };
+    app.practiceScreen = 'lesson';
+    renderLesson();
+    syncPracticeScreen();
+    startTimer(app.lesson.startedAt);
+    scrollToScreen('#lesson-screen');
+  }
+
+  function renderLesson() {
+    var l = app.lesson;
+    if (!l) return;
+    var lesson = l.lesson;
+    var cells = lessonCells(lesson);
+    var pointsHTML = lesson.points
+      .map(function (text) {
+        return '<li>' + esc(text) + '</li>';
+      })
+      .join('');
+    var cellsHTML = cells
+      .map(function (cell) {
+        return (
+          '<div class="lesson-cell">' +
+          '<span class="lesson-cell-pair"><b>' + esc(cell.h) + '</b><i>' + esc(cell.k) + '</i></span>' +
+          '<span class="lesson-cell-romaji">' + esc(cell.r) + '</span>' +
+          (cell.note ? '<span class="lesson-cell-note">' + esc(cell.note) + '</span>' : '') +
+          '</div>'
+        );
+      })
+      .join('');
+    var pitfallsHTML = lesson.pitfalls
+      .map(function (item) {
+        return (
+          '<li class="lesson-pitfall">' +
+          '<strong>' + esc(item.chars) + '</strong>' +
+          '<span>' + esc(item.text) + '</span>' +
+          '</li>'
+        );
+      })
+      .join('');
+    var reviewChips = cells
+      .map(function (cell) {
+        return '<span class="lesson-review-chip">' + esc(cell.h) + ' · ' + esc(cell.r) + '</span>';
+      })
+      .join('');
+
+    $('#lesson-screen').innerHTML =
+      '<div class="lesson-wrap">' +
+      '<div class="quiz-card lesson-detail-card">' +
+      '<div class="quiz-top">' +
+      '<button type="button" class="icon-btn" id="lesson-back" aria-label="返回微课列表">' + ICON.back + '</button>' +
+      '<div class="quiz-progress-info"><strong>' + esc(lesson.title) + '</strong><span>单行微课 · ' + esc(lesson.label) + '</span></div>' +
+      '<div class="quiz-score">用时 <b id="lesson-timer">00:00</b></div>' +
+      '</div>' +
+      '<section class="lesson-step" data-step="goal">' +
+      '<h2><span class="lesson-step-no">01</span>今日目标</h2>' +
+      '<p class="lesson-target">' + esc(lesson.target) + '</p>' +
+      '</section>' +
+      '<section class="lesson-step" data-step="breakdown">' +
+      '<h2><span class="lesson-step-no">02</span>拆音 / 说明</h2>' +
+      '<ul class="lesson-points">' + pointsHTML + '</ul>' +
+      '<div class="lesson-cells">' + cellsHTML + '</div>' +
+      '</section>' +
+      '<section class="lesson-step" data-step="pitfalls">' +
+      '<h2><span class="lesson-step-no">03</span>易错点</h2>' +
+      '<ul class="lesson-pitfalls">' + pitfallsHTML + '</ul>' +
+      '</section>' +
+      '<section class="lesson-step" data-step="quiz">' +
+      '<h2><span class="lesson-step-no">04</span>2 分钟小测</h2>' +
+      '<div class="lesson-quiz-body" id="lesson-quiz-body"></div>' +
+      '</section>' +
+      '<section class="lesson-step" data-step="review">' +
+      '<h2><span class="lesson-step-no">05</span>明日复习</h2>' +
+      '<p class="lesson-review-text">' + esc(lesson.review) + '</p>' +
+      '<div class="lesson-review-chips">' + reviewChips + '</div>' +
+      '<div class="lesson-review-actions">' +
+      '<button type="button" class="btn btn-soft" id="lesson-review-add">把本节加入复习队列</button>' +
+      '<span class="lesson-review-status" id="lesson-review-status"></span>' +
+      '</div>' +
+      '</section>' +
+      '</div></div>';
+
+    renderLessonQuizBody(false);
+    updateLessonReviewUI();
+    updateTimerLabels();
+  }
+
+  function renderLessonResultHTML(l) {
+    var total = l.questions.length;
+    var accuracy = total ? Math.round((l.score / total) * 100) : 0;
+    return (
+      '<div class="lesson-result" id="lesson-result">' +
+      '<div class="result-ring" style="--pct:' + accuracy + '">' +
+      '<div class="result-ring-inner"><strong>' + accuracy + '%</strong><span>小测正确率</span></div>' +
+      '</div>' +
+      stampMarkup(accuracy) +
+      '<h3>小测完成！</h3>' +
+      '<p class="result-sub">本节《' + esc(l.lesson.label) + '》共 ' + total + ' 题，答对 ' + l.score +
+      ' 题，用时 ' + formatDuration(l.elapsed) + '。</p>' +
+      (l.record && l.record.newRecord ? '<div class="new-record">NEW · 个人最快用时</div>' : '') +
+      '<div class="result-stats">' +
+      '<div><strong>' + l.score + ' / ' + total + '</strong><span>答对题数</span></div>' +
+      '<div><strong>' + accuracy + '%</strong><span>正确率</span></div>' +
+      '<div><strong>' + formatDuration(l.elapsed) + '</strong><span>用时</span></div>' +
+      '</div>' +
+      '<div class="result-actions" style="margin-top:18px">' +
+      '<button type="button" class="btn btn-primary" id="lesson-restart-quiz">再测一次</button>' +
+      '<button type="button" class="btn btn-soft" id="lesson-review-jump">去明日复习</button>' +
+      '<button type="button" class="btn btn-ghost" id="lesson-result-back">返回微课列表</button>' +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderLessonQuizBody(focusInput) {
+    var l = app.lesson;
+    if (!l) return;
+    var body = $('#lesson-quiz-body');
+    if (!body) return;
+    if (l.finished) {
+      body.innerHTML = renderLessonResultHTML(l);
+      return;
+    }
+    var q = l.questions[l.qIndex];
+    var entry = q.entry;
+    var ask = q.ask;
+    var isKana = ask === 'dict-romaji2kana';
+    var prompt = isKana ? '看罗马音，输入假名' : '看假名，输入罗马音';
+    var mainHTML = isKana
+      ? '<span class="q-romaji">' + esc(entry.romaji) + '</span>'
+      : '<span class="q-kana">' + esc(entry.char) + '</span>';
+    var subHTML =
+      (isKana ? (entry.script === 'hira' ? '输入对应的平假名' : '输入对应的片假名') : '输入罗马音') +
+      '，Enter 提交，Esc 清空';
+
+    body.innerHTML =
+      '<div class="lesson-quiz-head">' +
+      '<span id="lesson-quiz-counter">第 ' + (l.qIndex + 1) + ' / ' + l.questions.length + ' 题</span>' +
+      '<span id="lesson-quiz-score">答对 ' + l.score + ' 题</span>' +
+      '</div>' +
+      '<div class="lesson-question" id="lesson-question" data-entry-id="' + escAttr(entry.id) +
+      '" data-ask="' + ask + '" data-answer="' + escAttr(isKana ? entry.char : entry.romaji) +
+      '" data-kana="' + escAttr(entry.char) + '" data-romaji="' + escAttr(entry.romaji) + '">' +
+      '<p class="question-prompt">' + prompt + '</p>' +
+      '<div class="question-main">' + mainHTML + '</div>' +
+      '<p class="question-sub">' + esc(subHTML) + '</p>' +
+      '</div>' +
+      dictFormHTML(entry, ask, 'lesson') +
+      '<div id="lesson-feedback-slot" aria-live="polite"></div>';
+
+    if (focusInput) {
+      var input = $('#lesson-input');
+      if (input) input.focus({ preventScroll: true });
+    }
+  }
+
+  function updateLessonQuizMeta() {
+    var l = app.lesson;
+    if (!l) return;
+    var counter = $('#lesson-quiz-counter');
+    var score = $('#lesson-quiz-score');
+    if (counter) counter.textContent = '第 ' + (l.qIndex + 1) + ' / ' + l.questions.length + ' 题';
+    if (score) score.textContent = '答对 ' + l.score + ' 题';
+  }
+
+  function renderLessonFeedback() {
+    var l = app.lesson;
+    if (!l) return;
+    var slot = $('#lesson-feedback-slot');
+    if (!slot) return;
+    if (!l.feedback) {
+      slot.innerHTML = '';
+      return;
+    }
+    var q = l.questions[l.qIndex];
+    var entry = q.entry;
+    var correct = l.feedback.correct;
+    var isKana = q.ask === 'dict-romaji2kana';
+    var base = isKana ? entry.char + '（' + entry.romaji + '）' : entry.romaji;
+    var canonical = isKana ? entry.romaji + ' 对应 ' + entry.char : entry.char + ' 读作 ' + entry.romaji;
+    var detail = correct ? canonical : '你输入：' + l.feedback.shown + ' · ' + canonical;
+    var scriptHint = scriptHintFor(entry, l.feedback.raw, q.ask);
+    var confusable = getConfusableHint(entry) || shortAnalysis(entry);
+    var hint = scriptHint ? scriptHint + ' ' + confusable : confusable;
+    var last = l.qIndex >= l.questions.length - 1;
+    slot.innerHTML =
+      '<div class="feedback ' + (correct ? 'is-correct' : 'is-wrong') + '" role="status">' +
+      '<span class="feedback-icon" aria-hidden="true">' + (correct ? '✓' : '✕') + '</span>' +
+      '<div><strong>' + (correct ? '答对了！' : '正确答案：' + esc(base)) + '</strong>' +
+      '<p>' + esc(detail) + '</p>' +
+      (!correct ? '<p class="feedback-hint">' + esc(hint) + '</p>' : '') +
+      (q.ask === 'dict-kana2romaji'
+        ? '<p class="feedback-aliases">可接受写法：' + esc(acceptedRomaji(entry).join(' / ')) + '</p>'
+        : '') +
+      '</div>' +
+      '</div>' +
+      '<div class="lesson-next-row">' +
+      '<button type="button" class="btn btn-primary" id="lesson-next">' +
+      (last ? '查看小测结果' : '下一题') + ' <span class="kbd">Enter</span></button>' +
+      '</div>';
+    updateLessonQuizMeta();
+  }
+
+  function clearLessonInput() {
+    var l = app.lesson;
+    if (!l || l.locked || l.finished) return;
+    var input = $('#lesson-input');
+    if (!input) return;
+    input.value = '';
+    var errorEl = $('#lesson-error');
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+    }
+    input.focus({ preventScroll: true });
+  }
+
+  function submitLessonAnswer() {
+    var l = app.lesson;
+    if (!l || l.locked || l.finished) return;
+    var input = $('#lesson-input');
+    if (!input) return;
+    var q = l.questions[l.qIndex];
+    if (!q) return;
+    var isKana = q.ask === 'dict-romaji2kana';
+    var raw = input.value;
+    var normalized = isKana ? normalizeKana(raw) : normalizeRomaji(raw);
+    var errorEl = $('#lesson-error');
+    if (!normalized) {
+      if (errorEl) {
+        errorEl.hidden = false;
+        errorEl.textContent = isKana ? '先输入假名再提交' : '先输入罗马音再提交';
+      }
+      input.focus({ preventScroll: true });
+      return;
+    }
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+    }
+
+    var correct = checkDictation(q.entry, q.ask, raw);
+    l.locked = true;
+    if (correct) {
+      l.score += 1;
+      playTone('default');
+    } else {
+      playTone('wrong');
+    }
+    var shown = String(raw).trim();
+    if (shown.length > 24) shown = shown.slice(0, 24) + '…';
+    l.feedback = { correct: correct, raw: raw, shown: shown || '（空）' };
+
+    input.disabled = true;
+    var submit = $('#lesson-submit');
+    if (submit) submit.disabled = true;
+    var clear = $('#lesson-clear');
+    if (clear) clear.disabled = true;
+
+    renderLessonFeedback();
+    var next = $('#lesson-next');
+    if (next) next.focus({ preventScroll: true });
+  }
+
+  function nextLessonQuestion() {
+    var l = app.lesson;
+    if (!l || !l.locked || l.finished) return;
+    if (l.qIndex >= l.questions.length - 1) {
+      finishLessonQuiz();
+      return;
+    }
+    l.qIndex += 1;
+    l.locked = false;
+    l.feedback = null;
+    renderLessonQuizBody(true);
+  }
+
+  function finishLessonQuiz() {
+    var l = app.lesson;
+    if (!l || l.finished) return;
+    l.finished = true;
+    stopTimer();
+    l.elapsed = Math.max(1, Date.now() - l.startedAt);
+    var total = l.questions.length;
+    var accuracy = total ? Math.round((l.score / total) * 100) : 0;
+    store.lessons[l.lesson.id] = {
+      done: true,
+      score: l.score,
+      total: total,
+      at: Date.now()
+    };
+    l.record = addRecord('lesson', {
+      timeMs: l.elapsed,
+      accuracy: accuracy,
+      detail: l.lesson.label + ' · 小测 ' + l.score + '/' + total
+    });
+    playTone('finish');
+    renderLessonQuizBody(false);
+    scrollToScreen('#lesson-screen');
+  }
+
+  function restartLessonQuiz() {
+    var l = app.lesson;
+    if (!l) return;
+    l.questions = buildLessonQuestions(l.lesson);
+    l.qIndex = 0;
+    l.score = 0;
+    l.locked = false;
+    l.feedback = null;
+    l.finished = false;
+    l.record = null;
+    l.elapsed = 0;
+    l.startedAt = Date.now();
+    renderLessonQuizBody(true);
+    startTimer(l.startedAt);
+  }
+
+  function updateLessonReviewUI() {
+    var l = app.lesson;
+    if (!l) return;
+    var button = $('#lesson-review-add');
+    var status = $('#lesson-review-status');
+    if (!button || !status) return;
+    var entries = lessonEntries(l.lesson);
+    var allReview = l.reviewAdded || lessonAllInReview(l.lesson);
+    button.disabled = allReview;
+    button.textContent = allReview ? '已加入复习队列' : '把本节加入复习队列';
+    status.textContent = allReview
+      ? '本节 ' + entries.length + ' 个假名已在复习队列，可在练习页的「复习待复习」集中练习。'
+      : '把这节的 ' + entries.length + ' 个假名加入待复习，明天优先巩固。';
+  }
+
+  function addLessonToReview() {
+    var l = app.lesson;
+    if (!l) return;
+    var entries = lessonEntries(l.lesson);
+    entries.forEach(function (entry) {
+      setMastery(entry.id, 'review');
+    });
+    l.reviewAdded = true;
+    saveStore();
+    updateLessonReviewUI();
+    renderPracticeSettings();
+    entries.forEach(function (entry) {
+      refreshChartCell(entry.id);
+    });
+    toast('已把本节 ' + entries.length + ' 个假名加入复习队列');
+  }
+
+  function backToLessonList() {
+    stopTimer();
+    app.lesson = null;
+    renderLessonList();
+    scrollToScreen('#lesson-screen');
+  }
+
+  function exitLessons() {
+    stopTimer();
+    app.lesson = null;
+    app.practiceScreen = 'setup';
+    syncPracticeScreen();
+    renderPracticeSettings();
+    toast('已退出单行微课');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function onLessonClick(event) {
+    if (event.target.closest('#lesson-exit')) {
+      exitLessons();
+      return;
+    }
+    if (event.target.closest('#lesson-back') || event.target.closest('#lesson-result-back')) {
+      backToLessonList();
+      return;
+    }
+    var card = event.target.closest('.lesson-card[data-lesson-id]');
+    if (card) {
+      openLesson(card.dataset.lessonId);
+      return;
+    }
+    if (event.target.closest('#lesson-clear')) {
+      clearLessonInput();
+      return;
+    }
+    if (event.target.closest('#lesson-next')) {
+      nextLessonQuestion();
+      return;
+    }
+    if (event.target.closest('#lesson-restart-quiz')) {
+      restartLessonQuiz();
+      return;
+    }
+    if (event.target.closest('#lesson-review-jump')) {
+      var target = $('.lesson-step[data-step="review"]');
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      return;
+    }
+    if (event.target.closest('#lesson-review-add')) {
+      if (!event.target.closest('#lesson-review-add').disabled) addLessonToReview();
+    }
+  }
+
+  /* ---------------- Progress ---------------- */
+
+  function rankRow(record, rank) {
+    return (
+      '<li class="rank-row' + (record.newRecord ? ' is-new' : '') + (rank <= 3 ? ' is-top' : '') + '">' +
+      '<span class="rank-no">' + rank + '</span>' +
+      '<span class="rank-time">' + formatDuration(record.timeMs) + '</span>' +
+      '<span class="rank-acc">' + record.accuracy + '%</span>' +
+      '<span class="rank-date">' + formatRecordDate(record.date) + '</span>' +
+      (record.newRecord ? '<span class="rank-new">NEW</span>' : '') +
+      '</li>'
+    );
+  }
+
+  function rankList(records, limit) {
+    return (
+      '<ol class="rank-list">' +
+      records
+        .slice(0, limit)
+        .map(function (record, index) {
+          return rankRow(record, index + 1);
+        })
+        .join('') +
+      '</ol>'
+    );
+  }
+
+  function renderLeaderboard() {
+    var records = store.records || [];
+    var filter = app.leaderboardFilter;
+    if (filter !== 'all' && CATEGORY_ORDER.indexOf(filter) === -1) {
+      filter = 'all';
+      app.leaderboardFilter = 'all';
+    }
+
+    var counts = {};
+    records.forEach(function (record) {
+      counts[record.category] = (counts[record.category] || 0) + 1;
+    });
+
+    var chips =
+      '<button type="button" class="filter-chip' + (filter === 'all' ? ' is-active' : '') +
+      '" data-leaderboard="all" aria-pressed="' + (filter === 'all') + '">全部 <span>' + records.length + '</span></button>';
+    CATEGORY_ORDER.forEach(function (category) {
+      if (!counts[category]) return;
+      chips +=
+        '<button type="button" class="filter-chip' + (filter === category ? ' is-active' : '') +
+        '" data-leaderboard="' + category + '" aria-pressed="' + (filter === category) + '">' +
+        esc(categoryLabel(category)) + ' <span>' + counts[category] + '</span></button>';
+    });
+
+    var html =
+      '<div class="panel progress-panel leaderboard-panel" id="leaderboard">' +
+      '<div class="panel-head">' +
+      '<div><h2>个人排行榜</h2>' +
+      '<p class="panel-sub">按模式分组，用时从短到长排序，只保存在本机</p></div>' +
+      '</div>';
+
+    if (!records.length) {
+      html +=
+        '<div class="empty-state"><strong>还没有成绩</strong>完成任意一组练习后，这里会按模式记录用时、正确率和日期，并高亮新纪录。</div>';
+    } else {
+      html += '<div class="rank-filters" role="group" aria-label="排行榜筛选">' + chips + '</div>';
+      if (filter === 'all') {
+        CATEGORY_ORDER.forEach(function (category) {
+          var list = sortRecords(
+            records.filter(function (record) {
+              return record.category === category;
+            })
+          );
+          if (!list.length) return;
+          html +=
+            '<div class="rank-group" data-category="' + category + '">' +
+            '<div class="rank-group-head"><strong>' + esc(categoryLabel(category)) + '</strong>' +
+            '<span>' + list.length + ' 次 · 最快 ' + formatDuration(list[0].timeMs) + '</span></div>' +
+            rankList(list, 3) +
+            '</div>';
+        });
+      } else {
+        var filtered = sortRecords(
+          records.filter(function (record) {
+            return record.category === filter;
+          })
+        );
+        html +=
+          '<div class="rank-group" data-category="' + filter + '">' +
+          '<div class="rank-group-head"><strong>' + esc(categoryLabel(filter)) + '</strong>' +
+          '<span>' + filtered.length + ' 次 · 最快 ' + formatDuration(filtered[0].timeMs) + '</span></div>' +
+          rankList(filtered, 10) +
+          '</div>';
+      }
+    }
+
+    html += '</div>';
+    return html;
+  }
+
+  function statCard(label, value, suffix) {
+    return (
+      '<div class="stat-card">' +
+      '<span class="stat-label">' + esc(label) + '</span>' +
+      '<strong>' + value + '</strong>' +
+      '<small>' + esc(suffix) + '</small>' +
+      '</div>'
+    );
+  }
+
+  function renderProgress() {
+    var stats = store.stats;
+    var accuracy = stats.total ? Math.round((stats.correct / stats.total) * 100) : null;
+    var knownCount = countKnown();
+    var reviewCount = countReview();
+    var wrongItems = getWrongItems();
+
+    var html =
+      '<div class="stats-grid">' +
+      statCard('累计答题', stats.total, '题') +
+      statCard('总正确率', accuracy === null ? '—' : accuracy + '%', stats.total ? '答对 ' + stats.correct + ' 题' : '暂无数据') +
+      statCard('最佳连对', stats.bestStreak, '题') +
+      statCard('已掌握假名', knownCount, '待复习 ' + reviewCount + ' · 共 ' + ALL.length + ' 个') +
+      '</div>';
+
+    html +=
+      '<div class="panel progress-panel">' +
+      '<div class="panel-head"><h2>各模式表现</h2><span class="panel-sub">按累计答题统计</span></div>';
+
+    if (!stats.total) {
+      html +=
+        '<div class="empty-state"><strong>还没有练习记录</strong>去练习场做一轮，这里会显示每种模式的正确率。</div>';
+    } else {
+      ['kana2romaji', 'listening', 'romaji2kana', 'dict-kana2romaji', 'dict-romaji2kana', 'mix'].forEach(function (mode) {
+        var item = stats.byMode[mode] || { answered: 0, correct: 0, sessions: 0, bestAccuracy: 0 };
+        var modeAccuracy = item.answered ? Math.round((item.correct / item.answered) * 100) : 0;
+        html +=
+          '<div class="mode-stat-row">' +
+          '<span class="mode-stat-name">' + esc(MODES[mode].label) + '</span>' +
+          '<div class="mode-bar"><i style="width:' + modeAccuracy + '%"></i></div>' +
+          '<span class="mode-stat-value">' + (item.answered ? modeAccuracy + '%' : '—') + '</span>' +
+          '<span class="mode-stat-sub">' + (item.answered ? item.answered + ' 题 · 最佳 ' + item.bestAccuracy + '%' : '未练习') + '</span>' +
+          '</div>';
+      });
+    }
+    html += '</div>';
+
+    html += renderLeaderboard();
+
+    html +=
+      '<div class="panel progress-panel">' +
+      '<div class="panel-head">' +
+      '<div><h2>错题本</h2><p class="panel-sub">' +
+      (wrongItems.length ? wrongItems.length + ' 个假名 · 答对后自动移出' : '还没有错题') +
+      '</p></div>' +
+      (wrongItems.length ? '<button type="button" class="btn btn-ghost" id="clear-wrong">清空错题</button>' : '') +
+      '</div>';
+
+    if (!wrongItems.length) {
+      html +=
+        '<div class="empty-state"><strong>错题本是空的</strong>去练习场做一轮，答错的假名会收集在这里。</div>';
+    } else {
+      html += '<div class="wrong-grid">';
+      wrongItems.forEach(function (item) {
+        var tip = shortAnalysis(item.entry);
+        html +=
+          '<div class="wrong-item" title="' + escAttr(tip) + '">' +
+          '<span class="wrong-kana">' + esc(item.entry.char) + '</span>' +
+          '<span class="wrong-meta"><strong>' + esc(item.entry.romaji) + '</strong>' +
+          '<span>' + esc(SCRIPT_LABEL[item.entry.script]) + ' · ' + esc(TYPE_LABEL[item.entry.type]) + '</span>' +
+          '<span class="wrong-tip">' + esc(tip) + '</span></span>' +
+          '<span class="wrong-count">×' + item.count + '</span>' +
+          '<button type="button" class="wrong-play" data-speak="' + escAttr(item.entry.id) + '" aria-label="播放 ' + escAttr(item.entry.char) + ' 的发音">' +
+          ICON.speakerSmall +
+          '</button>' +
+          '</div>';
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+
+    html +=
+      '<div class="panel danger-panel">' +
+      '<div><strong>重置全部进度</strong><span>清空答题统计、排行榜成绩、错题本和闪卡掌握记录，无法恢复。</span></div>' +
+      '<button type="button" class="btn btn-ghost danger-btn" id="reset-progress">重置全部进度</button>' +
+      '</div>';
+
+    $('#progress-content').innerHTML = html;
+  }
+
+  function resetAll() {
+    stopTimer();
+    resetSpeechLab();
+    store = defaultStore();
+    try {
+      window.localStorage.removeItem(STORE_KEY);
+    } catch (err) {
+      /* 忽略存储不可用 */
+    }
+    app.quiz = null;
+    app.flash = null;
+    app.memory = null;
+    app.build = null;
+    app.lesson = null;
+    app.chartRevealed = {};
+    app.leaderboardFilter = 'all';
+    app.practiceScreen = 'setup';
+    if (app.audioCtx && typeof app.audioCtx.close === 'function') {
+      try {
+        app.audioCtx.close();
+      } catch (err) {
+        /* 忽略音频上下文关闭失败 */
+      }
+    }
+    app.audioCtx = null;
+    renderChart();
+    updateSoundUI();
+    renderPracticeSettings();
+    renderProgress();
+    syncPracticeScreen();
+    toast('已重置全部学习进度');
+  }
+
+  /* ---------------- Events ---------------- */
+
+  function onQuizClick(event) {
+    if (event.target.closest('#quiz-exit')) {
+      exitQuiz();
+      return;
+    }
+    if (event.target.closest('#play-sound')) {
+      var quiz = app.quiz;
+      if (quiz && quiz.current) speak(quiz.current.entry.char, $('#play-sound'));
+      return;
+    }
+    var option = event.target.closest('#options .option');
+    if (option && !option.disabled) {
+      answerQuiz(option.dataset.value);
+      return;
+    }
+    if (event.target.closest('#dict-clear')) {
+      clearDictInput();
+      return;
+    }
+    if (event.target.closest('#next-btn')) {
+      nextQuestion();
+      return;
+    }
+    var actionButton = event.target.closest('[data-action]');
+    if (!actionButton) return;
+    var action = actionButton.dataset.action;
+    var current = app.quiz;
+    if (!current) return;
+    if (action === 'retry') {
+      var mode = current.mode;
+      var wrongMode = current.wrongMode;
+      startQuiz(mode, { wrong: wrongMode });
+    } else if (action === 'back') {
+      backToSetup();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  function onQuizSubmit(event) {
+    if (event.target && event.target.id === 'dict-form') {
+      event.preventDefault();
+      answerDictation();
+    }
+  }
+
+  function onFlashClick(event) {
+    if (event.target.closest('#flash-exit')) {
+      exitFlash();
+      return;
+    }
+    if (event.target.closest('#flash-card')) {
+      flipFlash();
+      return;
+    }
+    if (event.target.closest('#flash-again')) {
+      flashAgain();
+      return;
+    }
+    if (event.target.closest('#flash-known')) {
+      flashKnown();
+      return;
+    }
+    var actionButton = event.target.closest('[data-flash]');
+    if (!actionButton) return;
+    var action = actionButton.dataset.flash;
+    if (action === 'restart') {
+      startFlash(app.flash && app.flash.mode === 'review' ? 'review' : false);
+    } else if (action === 'unknown') {
+      startFlash(true);
+    } else if (action === 'review') {
+      startFlash('review');
+    } else if (action === 'back') {
+      app.flash = null;
+      app.practiceScreen = 'setup';
+      syncPracticeScreen();
+      renderPracticeSettings();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  function onMemoryClick(event) {
+    var card = event.target.closest('.memory-card[data-index]');
+    if (card) {
+      flipMemory(parseInt(card.dataset.index, 10));
+      return;
+    }
+    if (event.target.closest('#memory-exit')) {
+      exitMemory();
+      return;
+    }
+    var actionButton = event.target.closest('[data-memory]');
+    if (!actionButton) return;
+    if (actionButton.dataset.memory === 'restart') startMemory();
+    else if (actionButton.dataset.memory === 'back') exitMemory();
+  }
+
+  function onProgressClick(event) {
+    var filterButton = event.target.closest('[data-leaderboard]');
+    if (filterButton) {
+      app.leaderboardFilter = filterButton.dataset.leaderboard;
+      renderProgress();
+      return;
+    }
+    var speakButton = event.target.closest('[data-speak]');
+    if (speakButton) {
+      var entry = BY_ID[speakButton.dataset.speak];
+      if (entry) speak(entry.char);
+      return;
+    }
+    if (event.target.closest('#clear-wrong')) {
+      if (window.confirm('确定清空错题本吗？')) {
+        store.wrong = {};
+        saveStore();
+        renderProgress();
+        renderPracticeSettings();
+        toast('错题本已清空');
+      }
+      return;
+    }
+    if (event.target.closest('#reset-progress')) {
+      if (window.confirm('确定重置全部学习进度吗？此操作无法恢复。')) {
+        resetAll();
+      }
+    }
+  }
+
+  function isInteractiveTarget(target) {
+    return !!(target && target.closest && target.closest('button, a, input, select, textarea, [contenteditable="true"]'));
+  }
+
+  function onKeydown(event) {
+    var modal = $('#kana-modal');
+    if (modal && !modal.hidden) {
+      if (event.key === 'Escape') {
+        closeKana();
+        return;
+      }
+      if (event.key === 'Tab') trapModalFocus(event);
+      return;
+    }
+
+    if (app.view !== 'practice') return;
+    var target = event.target;
+    var tag = target && target.tagName ? target.tagName : '';
+    var typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!(target && target.isContentEditable);
+
+    if (app.practiceScreen === 'quiz' && app.quiz) {
+      var quiz = app.quiz;
+      if (target && target.id === 'dict-input' && event.key === 'Escape') {
+        event.preventDefault();
+        if (!quiz.locked) clearDictInput();
+        return;
+      }
+      if (!quiz.locked && !typing && /^[1-4]$/.test(event.key)) {
+        var option = $$('#options .option')[parseInt(event.key, 10) - 1];
+        if (option) {
+          event.preventDefault();
+          option.click();
+        }
+        return;
+      }
+      if (quiz.locked && event.key === 'Enter' && !isInteractiveTarget(event.target)) {
+        event.preventDefault();
+        var nextButton = $('#next-btn');
+        if (nextButton) nextButton.click();
+        return;
+      }
+    }
+
+    if (app.practiceScreen === 'flash' && app.flash) {
+      if ((event.key === ' ' || event.key === 'Enter') && !isInteractiveTarget(event.target)) {
+        event.preventDefault();
+        flipFlash();
+        return;
+      }
+      if (app.flash.flipped && event.key === '1') {
+        event.preventDefault();
+        flashAgain();
+      } else if (app.flash.flipped && event.key === '2') {
+        event.preventDefault();
+        flashKnown();
+      }
+      return;
+    }
+
+    if (app.practiceScreen === 'build' && app.build) {
+      var build = app.build;
+      if (build.currentSolved && !build.finished && event.key === 'Enter' && !isInteractiveTarget(target)) {
+        event.preventDefault();
+        nextBuild();
+        return;
+      }
+      if (!build.currentSolved && event.key === 'Backspace' && !typing && build.slots.length) {
+        event.preventDefault();
+        removeBuildSlot(build.slots.length - 1);
+        return;
+      }
+    }
+
+    if (app.practiceScreen === 'lesson' && app.lesson) {
+      var lesson = app.lesson;
+      if (target && target.id === 'lesson-input' && event.key === 'Escape') {
+        event.preventDefault();
+        if (!lesson.locked && !lesson.finished) clearLessonInput();
+        return;
+      }
+      if (lesson.locked && !lesson.finished && event.key === 'Enter' && !isInteractiveTarget(target)) {
+        event.preventDefault();
+        nextLessonQuestion();
+      }
+    }
+  }
+
+  function getTutorContext() {
+    var wrongItems = getWrongItems();
+    var quiz = app.quiz;
+    var currentQuestion = null;
+    if (app.practiceScreen === 'quiz' && quiz && quiz.current) {
+      var qEntry = quiz.current.entry;
+      currentQuestion = {
+        mode: quiz.mode,
+        modeLabel: quiz.modeLabel,
+        index: quiz.index + 1,
+        total: quiz.queue.length,
+        ask: quiz.current.ask,
+        locked: !!quiz.locked,
+        options: quiz.current.options ? quiz.current.options.slice() : [],
+        correctValue: quiz.current.correctValue,
+        entry: {
+          char: qEntry.char,
+          romaji: qEntry.romaji,
+          script: qEntry.script,
+          type: qEntry.type,
+          row: qEntry.row,
+          note: qEntry.note || ''
+        }
+      };
+    }
+    var flash = null;
+    if (app.practiceScreen === 'flash' && app.flash && app.flash.queue.length) {
+      var fEntry = app.flash.queue[0];
+      flash = {
+        entry: {
+          char: fEntry.char,
+          romaji: fEntry.romaji,
+          script: fEntry.script,
+          type: fEntry.type,
+          row: fEntry.row,
+          note: fEntry.note || ''
+        },
+        remaining: app.flash.queue.length,
+        total: app.flash.total,
+        known: app.flash.known,
+        flipped: !!app.flash.flipped
+      };
+    }
+    var memory = null;
+    if (app.practiceScreen === 'memory' && app.memory) {
+      memory = {
+        level: app.memory.level.label,
+        pairs: app.memory.level.pairs,
+        matched: app.memory.matched,
+        moves: app.memory.moves,
+        errors: app.memory.errors,
+        finished: !!app.memory.finished
+      };
+    }
+    var modalEntry = null;
+    if (app.currentEntry) {
+      modalEntry = {
+        char: app.currentEntry.char,
+        romaji: app.currentEntry.romaji,
+        script: app.currentEntry.script,
+        type: app.currentEntry.type,
+        row: app.currentEntry.row,
+        note: app.currentEntry.note || ''
+      };
+    }
+    return {
+      view: app.view,
+      practiceScreen: app.practiceScreen,
+      quiz: currentQuestion,
+      flash: flash,
+      memory: memory,
+      modalEntry: modalEntry,
+      wrongItems: wrongItems.slice(0, 5).map(function (item) {
+        return {
+          char: item.entry.char,
+          romaji: item.entry.romaji,
+          script: item.entry.script,
+          type: item.entry.type,
+          count: item.count
+        };
+      }),
+      wrongCount: wrongItems.length,
+      stats: {
+        total: store.stats.total,
+        correct: store.stats.correct,
+        accuracy: store.stats.total
+          ? Math.round((store.stats.correct / store.stats.total) * 100)
+          : null,
+        bestStreak: store.stats.bestStreak,
+        sessions: store.stats.sessions
+      },
+      knownCount: countKnown(),
+      totalKana: ALL.length,
+      prefs: {
+        practiceScript: store.prefs.practiceScript,
+        scope: store.prefs.scope,
+        count: store.prefs.count,
+        memoryLevel: store.prefs.memoryLevel
+      }
+    };
+  }
+
+  function onLessonSubmit(event) {
+    if (event.target && event.target.id === 'lesson-form') {
+      event.preventDefault();
+      submitLessonAnswer();
+    }
+  }
+
+  function bindEvents() {
+    $$('.nav-btn').forEach(function (button) {
+      button.addEventListener('click', function () {
+        switchView(button.dataset.view);
+      });
+    });
+
+    var brand = $('.brand');
+    if (brand) {
+      brand.addEventListener('click', function (event) {
+        event.preventDefault();
+        switchView('chart');
+      });
+    }
+
+    var soundToggle = $('#sound-toggle');
+    if (soundToggle) soundToggle.addEventListener('click', toggleSound);
+
+    var maskToggle = $('#chart-mask-toggle');
+    if (maskToggle) maskToggle.addEventListener('click', toggleChartMask);
+    var revealAllBtn = $('#chart-reveal-all');
+    if (revealAllBtn) revealAllBtn.addEventListener('click', revealAllChart);
+    var maskAllBtn = $('#chart-mask-all');
+    if (maskAllBtn) maskAllBtn.addEventListener('click', maskAllChart);
+
+    $('#chart-script').addEventListener('click', function (event) {
+      var button = event.target.closest('button[data-script]');
+      if (!button || button.dataset.script === store.prefs.chartScript) return;
+      store.prefs.chartScript = button.dataset.script;
+      saveStore();
+      renderChart();
+    });
+
+    $('#chart-sections').addEventListener('click', function (event) {
+      var cell = event.target.closest('.kana-cell[data-id]');
+      if (!cell) return;
+      if (chartMaskActive()) toggleChartCell(cell.dataset.id);
+      else openKana(cell.dataset.id);
+    });
+
+    $('#modal-close').addEventListener('click', closeKana);
+    $('[data-close-modal]').addEventListener('click', closeKana);
+    $('#modal-play').addEventListener('click', function () {
+      if (app.currentEntry) speak(app.currentEntry.char, $('#modal-play'));
+    });
+    $('#record-start').addEventListener('click', startRecording);
+    $('#record-stop').addEventListener('click', stopRecording);
+    $('#record-play').addEventListener('click', playRecording);
+
+    bindPrefGroup('#pref-script', 'practiceScript');
+    bindPrefGroup('#pref-scope', 'scope');
+    bindPrefGroup('#pref-count', 'count', function (value) {
+      return parseInt(value, 10) === 20 ? 20 : 10;
+    });
+    bindPrefGroup('#pref-memory', 'memoryLevel');
+
+    $('#mode-grid').addEventListener('click', function (event) {
+      var card = event.target.closest('.mode-card[data-mode]');
+      if (card) startMode(card.dataset.mode);
+    });
+
+    $('#start-wrong').addEventListener('click', function () {
+      startQuiz('kana2romaji', { wrong: true });
+    });
+    var startReview = $('#start-review');
+    if (startReview) {
+      startReview.addEventListener('click', function () {
+        startFlash('review');
+      });
+    }
+
+    $('#quiz-screen').addEventListener('click', onQuizClick);
+    $('#quiz-screen').addEventListener('submit', onQuizSubmit);
+    $('#flash-screen').addEventListener('click', onFlashClick);
+    $('#memory-screen').addEventListener('click', onMemoryClick);
+    $('#build-screen').addEventListener('click', onBuildClick);
+    $('#lesson-screen').addEventListener('click', onLessonClick);
+    $('#lesson-screen').addEventListener('submit', onLessonSubmit);
+    $('#progress-content').addEventListener('click', onProgressClick);
+    document.addEventListener('keydown', onKeydown);
+
+    setupSpeech();
+  }
+
+  function init() {
+    renderModeCards();
+    renderChart();
+    updateSoundUI();
+    renderPracticeSettings();
+    bindEvents();
+    if (window.KanaTutor && typeof window.KanaTutor.init === 'function') {
+      window.KanaTutor.init({ getContext: getTutorContext });
+    }
+    switchView('chart', true);
+  }
+
+  window.KanaApp = {
+    normalizeRomajiAnswer: normalizeRomaji,
+    normalizeKanaAnswer: normalizeKana,
+    acceptedRomajiFor: function (id) {
+      return acceptedRomaji(BY_ID[id]);
+    },
+    checkDictationAnswer: function (id, ask, raw) {
+      return checkDictation(BY_ID[id], ask, raw);
+    },
+    getConfusableHint: function (id) {
+      return getConfusableHint(BY_ID[id]);
+    },
+    shortAnalysis: function (id) {
+      return shortAnalysis(BY_ID[id]);
+    },
+    lessonIds: LESSONS.map(function (lesson) {
+      return lesson.id;
+    }),
+    buildWords: BUILD_WORDS
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.DS_Store
+tests/artifacts/
+tests/*.log
+tests/*.pid
+tests/repo-meta.json
+tests/user-meta.json
+tests/repo-page.html
+kanacho-site.zip
