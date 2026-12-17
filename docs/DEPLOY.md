@@ -1,0 +1,161 @@
+# 部署指南（v1.5.0）
+
+本文面向生产环境部署「かな帖」站点与云端后端：FastAPI（Uvicorn）同进程托管静态前端与 `/api/*`，数据保存在 MySQL 5.7 / 8.0 或 MariaDB 10.x。所有示例域名、路径、账号、密码均为占位值，请替换为你自己的配置；**不要提交或分发包含真实凭据的 `.env`**。
+
+配套文件：
+
+- 部署检查清单：[deploy/CHECKLIST.md](../deploy/CHECKLIST.md)
+- systemd 服务示例：[deploy/kanacho.service](../deploy/kanacho.service)
+- Nginx 反向代理 + HTTPS 示例：[deploy/nginx-kanacho.conf](../deploy/nginx-kanacho.conf)
+- 环境变量示例：[.env.example](../.env.example)
+
+## 1. 环境要求
+
+- Linux 服务器（可用 systemd），Python 3.10+（推荐 3.12）。
+- MySQL 5.7 / 8.0 或 MariaDB 10.x，字符集 `utf8mb4`。
+- Nginx（或 Caddy）用于 HTTPS 终结与反向代理；证书可用 Let's Encrypt / certbot。
+- Python 依赖见 `requirements.txt`：`fastapi`、`uvicorn`、`pymysql`、`python-dotenv`、`cryptography`、`httpx`。
+
+## 2. 获取代码与安装依赖
+
+将 `kanacho-site.zip` 或仓库内容部署到 `/opt/kanacho`（以实际路径为准）：
+
+```bash
+sudo useradd --system --home /opt/kanacho --shell /usr/sbin/nologin kanacho
+sudo mkdir -p /opt/kanacho
+# 将发布包解压到 /opt/kanacho（或 git clone 后检出发布 tag）
+sudo chown -R kanacho:kanacho /opt/kanacho
+cd /opt/kanacho
+sudo -u kanacho python3 -m venv .venv
+sudo -u kanacho .venv/bin/pip install -r requirements.txt
+```
+
+发布包不包含 `.env`、`.git`、测试产物与真实凭据；`.env.example` 仅含占位值。
+
+## 3. 创建数据库与最小权限账号
+
+用有管理权限的 MySQL 账号执行（请换成随机强密码）：
+
+```sql
+CREATE DATABASE kanacho CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'kanacho'@'127.0.0.1' IDENTIFIED BY '替换为你自己的强密码';
+GRANT ALL PRIVILEGES ON kanacho.* TO 'kanacho'@'127.0.0.1';
+FLUSH PRIVILEGES;
+```
+
+- 数据库只监听 `127.0.0.1` 或内网，不要将 3306 暴露到公网。
+- 后端与数据库分离时，把 `'kanacho'@'127.0.0.1'` 改为后端服务器的内网 IP。
+- MySQL 8 默认 `caching_sha2_password` 由 `requirements.txt` 中的 `cryptography` 支持。
+
+## 4. 配置 `.env`
+
+```bash
+cd /opt/kanacho
+cp .env.example .env
+chmod 600 .env
+# 编辑 .env，填入实际数据库密码、监听地址、CORS 与管理员用户名
+```
+
+必填与关键项：
+
+| 变量 | 说明 | 示例 / 默认 |
+| --- | --- | --- |
+| `DB_HOST` / `DB_PORT` | 数据库地址与端口 | `127.0.0.1` / `3306` |
+| `DB_USER` / `DB_PASSWORD` / `DB_NAME` | 数据库账号、密码、库名 | `kanacho` / （必填强密码）/ `kanacho` |
+| `APP_HOST` / `APP_PORT` | 后端监听地址与端口 | `127.0.0.1` / `8000` |
+| `STATIC_DIR` | 前端静态目录；留空使用项目根目录 | 空 |
+| `CORS_ORIGINS` | 允许的跨域来源（英文逗号分隔）；生产收紧为实际站点来源 | `*`（开发默认） |
+| `ADMIN_USERNAMES` | 管理员用户名（英文逗号分隔，忽略大小写），可登录后进入「课程管理」维护在线课时 | 空 |
+| `SESSION_TTL_DAYS` | 登录会话有效天数 | `30` |
+| `SYNC_MAX_BYTES` | 单用户云同步快照上限（字节） | `524288` |
+| `SCORE_RATE_LIMIT` / `SCORE_RATE_WINDOW` | 每用户成绩提交限频条数 / 窗口秒数 | `20` / `60` |
+| `DB_CONNECT_TIMEOUT` | 数据库连接超时（秒） | `10` |
+| `AI_BASE_URL` / `AI_API_KEY` / `AI_TIMEOUT` | `/api/chat` 上游与可选服务端 Key | 见 `.env.example` |
+
+注意：
+
+- `ADMIN_USERNAMES` 中列出的用户名在注册或登录时会自动写入 `users.is_admin=1`（`init_db.py` 也会同步已有用户）。修改后重启服务即可生效；不要硬编码管理员密码，由管理员本人在前端注册。
+- 线上 `CORS_ORIGINS` 建议只填写实际域名（如 `https://kanacho.example.com`），不要长期保留 `*`。
+- `.env` 权限设为 `600`，不要提交到 Git、不要打进 zip、不要贴到日志或聊天记录。
+
+## 5. 初始化数据库
+
+```bash
+cd /opt/kanacho
+sudo -u kanacho .venv/bin/python backend/init_db.py
+```
+
+- 可重复执行，不会删除已有数据；会创建 / 迁移 8 张表：`users`、`sessions`、`sync_data`、`practice_records`、`friendships`、`classes`、`class_members`、`lessons`。
+- 旧库升级：会幂等补齐 `users.is_admin` 与 `sync_data.version` 列，并按照 `ADMIN_USERNAMES` 更新管理员标记；新增表会自动创建。
+- 如数据库账号没有建库权限，先手工创建数据库，再执行 `mysql -u kanacho -p kanacho < backend/schema.sql`。
+
+## 6. 启动后端
+
+### 方式一：systemd
+
+按实际路径和用户修改 `deploy/kanacho.service` 后安装：
+
+```bash
+sudo cp deploy/kanacho.service /etc/systemd/system/kanacho.service
+# 按实际路径编辑 User / Group / WorkingDirectory / EnvironmentFile / ExecStart
+sudo systemctl daemon-reload
+sudo systemctl enable --now kanacho
+sudo systemctl status kanacho
+sudo journalctl -u kanacho -n 100 --no-pager
+```
+
+### 方式二：手动验证
+
+```bash
+cd /opt/kanacho
+sudo -u kanacho .venv/bin/python backend/app.py
+# 或：sudo -u kanacho .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+后端启动时会读取项目根目录 `.env`；`APP_HOST=127.0.0.1` 时仅本机可访问，由 Nginx 对外提供 HTTPS。
+
+## 7. 配置 Nginx 反向代理与 HTTPS
+
+1. 将域名 A / AAAA 记录解析到服务器公网 IP，并放行 80 / 443 端口；不要放行 3306。
+2. 参照 `deploy/nginx-kanacho.conf` 修改 `server_name` 与证书路径，复制到 `/etc/nginx/sites-available/kanacho` 并创建 `sites-enabled` 链接。
+3. 使用 certbot 等签发证书（示例签发方式，按实际环境选择）：
+
+```bash
+sudo apt-get install -y nginx certbot python3-certbot-nginx
+sudo certbot certonly --nginx -d kanacho.example.com
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+4. 配置示例包含：80 → 443 跳转、TLS 1.2/1.3、HSTS、`X-Content-Type-Options`、`client_max_body_size 2m`（覆盖 512 KiB 同步上限与 1 MiB `/api/chat` 请求上限）以及转发头 `Host` / `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto`。
+5. 建议在 Nginx 层为 `/api/chat`、`/api/auth/*`、`/api/scores` 增加限流；后端内存限频只按单进程生效。
+
+## 8. 健康检查与验收
+
+```bash
+curl -fsS http://127.0.0.1:8000/api/health
+# {"ok":true,"version":"1.5.0","database":"ok"}
+
+curl -fsS https://kanacho.example.com/api/health
+curl -fsS https://kanacho.example.com/api/lessons
+```
+
+- `/api/health` 必须返回 `ok: true`、`version: "1.5.0"`、`database: "ok"`；数据库不可用时返回 HTTP 503 与 `database: "unavailable"`。
+- 首次访问页面后确认前端源码包含 `window.KANACHO_BACKEND = true;`（后端托管时自动注入），未配置后端而直接打开 `index.html` 时前端继续使用内置 `js/content.js`。
+- 按 [deploy/CHECKLIST.md](../deploy/CHECKLIST.md) 第 8 节逐项完成注册 / 好友 / 班级 / 排行榜 / 管理员在线课时 / 导出导入验收。
+- 旧版 `python3 server.py` 仅提供静态托管与 `/api/chat`，不包含 v1.5.0 的账号、社交、在线课时等接口。
+
+## 9. 升级与回滚
+
+- 升级前备份数据库与当前发布包；解压新版本后重新执行 `.venv/bin/python backend/init_db.py` 完成幂等迁移。
+- 重启服务：`sudo systemctl restart kanacho`，随后检查 `/api/health` 的版本号与 `database` 状态。
+- 静态资源由后端读取文件，升级后无需单独构建；如修改过 `content/` 或课程 JSON，需运行 `python3 tools/validate_content.py && python3 tools/build_content.py` 重新生成 `js/content.js`。
+- 回滚：恢复上一版本代码与数据库备份，重新执行 `init_db.py`（如旧版本无新表可忽略）并重启服务。
+- 在线课时保存在数据库 `lessons` 表中，与静态 `js/content.js` 合并展示；备份数据库时不要遗漏 `lessons` 表。
+
+## 10. 安全与运维提醒
+
+- 仅通过 HTTPS 对外提供服务；HTTP 只保留跳转与证书验证路径。
+- 数据库、`.env`、备份文件都只允许运行用户 / 管理员访问；不要把 `.env` 备份进 Web 根目录。
+- 定期备份并验证恢复；配置 `/api/health` 监控、日志轮转与磁盘告警。
+- 成绩限频为单进程内存计数，多 worker / 多实例部署时各自计数；如需严格全局限频请结合 Nginx 限流或共享存储。
+- 怀疑数据库密码、会话或 AI Key 泄露时立即更换并重启服务。

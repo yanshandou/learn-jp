@@ -119,14 +119,17 @@ def is_katakana(text):
 T = Checker()
 
 
-def new_context(browser, viewport=None, mobile=False, init_script=None):
+def new_context(browser, viewport=None, mobile=False, init_script=None, route_handler=None):
     context = browser.new_context(
         viewport=viewport or {"width": 1440, "height": 900},
         is_mobile=mobile,
         has_touch=mobile,
+        accept_downloads=True,
     )
     if init_script:
         context.add_init_script(init_script)
+    if route_handler:
+        context.route("**/api/**", route_handler)
     page = context.new_page()
     monitor = {"console": [], "page": [], "requests": [], "failed": [], "responses": []}
     page.on("console", lambda msg: monitor["console"].append(msg.text) if msg.type == "error" else None)
@@ -6989,7 +6992,375 @@ def cloud_leaderboard_mock():
     }
 
 
+def cloud_static_lesson_mock():
+    return {
+        "id": "001-a-row-greetings",
+        "order": 1,
+        "title": "第 1 课：あ行与初次见面",
+        "date": "2026-12-16",
+        "tags": ["入门", "问候"],
+        "summary": "内置静态课时：认识あ行假名并学会第一句问候。",
+        "blocks": [
+            {
+                "id": "text-1",
+                "type": "text",
+                "title": "讲解",
+                "paragraphs": ["这是内置静态课时的讲解内容。"],
+            },
+            {
+                "id": "examples-1",
+                "type": "examples",
+                "title": "例句",
+                "items": [
+                    {
+                        "ja": "おはよう",
+                        "kana": "おはよう",
+                        "romaji": "ohayou",
+                        "zh": "早上好",
+                        "note": "",
+                    }
+                ],
+            },
+            {
+                "id": "vocab-1",
+                "type": "vocab",
+                "title": "词汇",
+                "items": [
+                    {"word": "あ", "kana": "あ", "romaji": "a", "meaning": "啊"}
+                ],
+            },
+            {
+                "id": "pitfalls-1",
+                "type": "pitfalls",
+                "title": "易错点",
+                "items": [{"title": "あ 的写法", "text": "注意笔画顺序。"}],
+            },
+            {
+                "id": "quiz-1",
+                "type": "quiz",
+                "title": "小测",
+                "questions": [
+                    {
+                        "id": "sq1",
+                        "prompt": "「あ」的罗马音是？",
+                        "options": ["a", "i", "u"],
+                        "answer": 0,
+                        "explanation": "あ读作 a。",
+                    },
+                    {
+                        "id": "sq2",
+                        "prompt": "「い」的罗马音是？",
+                        "options": ["a", "i", "u"],
+                        "answer": 1,
+                        "explanation": "い读作 i。",
+                    },
+                    {
+                        "id": "sq3",
+                        "prompt": "「う」的罗马音是？",
+                        "options": ["a", "i", "u"],
+                        "answer": 2,
+                        "explanation": "う读作 u。",
+                    },
+                ],
+            },
+        ],
+        "published": True,
+        "source": "static",
+        "createdAt": None,
+        "updatedAt": None,
+    }
+
+
+def cloud_course_meta_mock():
+    return {
+        "id": "kana-online",
+        "title": "かな帖日语入门课",
+        "subtitle": "从 あ行 开始，读懂第一句问候",
+        "description": "静态课程与在线课时合并展示，按序号排列。",
+        "level": "零基础",
+        "updated": "2026-12-16",
+    }
+
+
 def cloud_make_handler(mock):
+    mock.setdefault("user_ids", {})
+    mock.setdefault("friend_requests", [])
+    mock.setdefault("friendships", [])
+    mock.setdefault("classes", [])
+    mock.setdefault("lessons", [])
+    mock.setdefault("social_seq", 0)
+    mock.setdefault("class_seq", 0)
+    mock.setdefault("lesson_seq", 0)
+    mock.setdefault("admins", [])
+
+    def uid(username):
+        ids = mock["user_ids"]
+        if username not in ids:
+            ids[username] = max(list(ids.values()) + [0]) + 1
+        return ids[username]
+
+    def uname(uid_value):
+        for name, value in mock["user_ids"].items():
+            if value == uid_value:
+                return name
+        return None
+
+    def is_admin(username):
+        return username in mock.get("admins", ())
+
+    def relation_of(me, other):
+        for item in mock["friendships"]:
+            if {item["a"], item["b"]} == {me, other}:
+                return "friend"
+        for item in mock["friend_requests"]:
+            if item["from"] == me and item["to"] == other:
+                return "pending_out"
+            if item["from"] == other and item["to"] == me:
+                return "pending_in"
+        return "none"
+
+    def friends_of(me):
+        out = []
+        for item in mock["friendships"]:
+            if item["a"] == me:
+                other = item["b"]
+            elif item["b"] == me:
+                other = item["a"]
+            else:
+                continue
+            out.append(
+                {
+                    "id": uid(other),
+                    "username": other,
+                    "since": item.get("since", "2026-12-16T10:00:00Z"),
+                    "friendshipId": item["id"],
+                }
+            )
+        out.sort(key=lambda row: row["username"])
+        return out
+
+    def class_json(item, me):
+        return {
+            "id": item["id"],
+            "name": item["name"],
+            "inviteCode": item["inviteCode"],
+            "owner": {"id": uid(item["owner"]), "username": item["owner"]},
+            "isOwner": item["owner"] == me,
+            "memberCount": len(item["members"]),
+            "createdAt": item.get("createdAt", "2026-12-16T10:00:00Z"),
+            "joinedAt": item.get("createdAt", "2026-12-16T10:00:00Z"),
+        }
+
+    def online_lessons():
+        return sorted(
+            mock["lessons"], key=lambda item: (int(item.get("order") or 0), item.get("id", ""))
+        )
+
+    def public_lessons():
+        merged = {"001-a-row-greetings": cloud_static_lesson_mock()}
+        online_count = 0
+        for item in mock["lessons"]:
+            if not item.get("published"):
+                continue
+            row = copy_lesson(item, "online")
+            merged[row["id"]] = row
+            online_count += 1
+        lessons = sorted(
+            merged.values(), key=lambda item: (int(item.get("order") or 0), item["id"])
+        )
+        meta = cloud_course_meta_mock()
+        dates = [item.get("date", "") for item in lessons if item.get("date")]
+        if dates:
+            meta["updated"] = max(dates)
+        return {
+            "course": meta,
+            "count": len(lessons),
+            "sources": {"static": 1, "online": online_count},
+            "lessons": lessons,
+        }
+
+    def copy_lesson(item, source=None):
+        row = json.loads(json.dumps(item, ensure_ascii=False))
+        if source:
+            row["source"] = source
+        return row
+
+    def validate_lesson(payload, forced_id=None):
+        errors = []
+        if not isinstance(payload, dict):
+            return None, "课时数据需为 JSON 对象。"
+        raw_id = forced_id if forced_id is not None else payload.get("id", "")
+        if forced_id is None and (raw_id is None or (isinstance(raw_id, str) and not raw_id.strip())):
+            mock["lesson_seq"] += 1
+            raw_id = "lesson-%08x" % (0x10000000 + mock["lesson_seq"])
+        lesson_id = str(raw_id).strip() if isinstance(raw_id, str) else ""
+        if not re.match(r"^[a-z0-9][a-z0-9-]{1,63}$", lesson_id):
+            errors.append("课时 id 只能使用小写字母、数字和短横线，长度 2 到 64。")
+        if forced_id is not None and isinstance(payload.get("id"), str) and payload.get("id").strip():
+            if payload.get("id").strip() != forced_id:
+                errors.append("请求体中的 id 与路径不一致。")
+        order = payload.get("order")
+        if isinstance(order, bool) or not isinstance(order, int) or order < 1 or order > 9999:
+            errors.append("order 必须为 1 到 9999 之间的整数。")
+        title = payload.get("title")
+        if not isinstance(title, str) or not title.strip():
+            errors.append("课时 缺少非空字符串字段 title")
+        summary = payload.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            errors.append("课时 缺少非空字符串字段 summary")
+        date = payload.get("date")
+        if not isinstance(date, str) or not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            errors.append("date 必须为 YYYY-MM-DD 格式。")
+        tags = payload.get("tags")
+        if not isinstance(tags, list) or not tags or not all(
+            isinstance(tag, str) and tag.strip() for tag in tags
+        ):
+            errors.append("tags 必须为非空数组。")
+        blocks = payload.get("blocks")
+        if not isinstance(blocks, list) or not blocks:
+            errors.append("blocks 必须为非空数组。")
+            blocks = []
+        normalized_blocks = []
+        seen_block_ids = set()
+        qids = set()
+        for index, block in enumerate(blocks):
+            if not isinstance(block, dict):
+                errors.append("blocks[%d] 必须为对象" % index)
+                continue
+            block_id = block.get("id")
+            block_type = block.get("type")
+            block_title = block.get("title")
+            if not isinstance(block_id, str) or not block_id.strip():
+                errors.append("blocks[%d] 缺少非空字符串字段 id" % index)
+            elif block_id in seen_block_ids:
+                errors.append("blocks[%d].id 在课时内重复：%s" % (index, block_id))
+            else:
+                seen_block_ids.add(block_id)
+            if not isinstance(block_title, str) or not block_title.strip():
+                errors.append("blocks[%d] 缺少非空字符串字段 title" % index)
+            if block_type not in ("text", "examples", "vocab", "pitfalls", "quiz"):
+                errors.append("blocks[%d].type 不支持" % index)
+                continue
+            out = {
+                "id": block_id,
+                "type": block_type,
+                "title": block_title,
+            }
+            if block_type == "text":
+                paragraphs = block.get("paragraphs")
+                if (
+                    not isinstance(paragraphs, list)
+                    or not paragraphs
+                    or not all(isinstance(p, str) and p.strip() for p in paragraphs)
+                ):
+                    errors.append("blocks[%d].paragraphs 必须为非空数组" % index)
+                    paragraphs = []
+                out["paragraphs"] = paragraphs
+            elif block_type in ("examples", "vocab", "pitfalls"):
+                items = block.get("items")
+                if not isinstance(items, list) or not items:
+                    errors.append("blocks[%d].items 必须为非空数组" % index)
+                    items = []
+                req_keys = (
+                    ("ja", "kana", "romaji", "zh")
+                    if block_type == "examples"
+                    else ("word", "kana", "romaji", "meaning")
+                    if block_type == "vocab"
+                    else ("title", "text")
+                )
+                out_items = []
+                for item_index, item in enumerate(items):
+                    if not isinstance(item, dict):
+                        errors.append("blocks[%d].items[%d] 必须为对象" % (index, item_index))
+                        continue
+                    clean = {}
+                    for key in req_keys:
+                        value = item.get(key)
+                        if not isinstance(value, str) or not value.strip():
+                            errors.append(
+                                "blocks[%d].items[%d] 缺少非空字符串字段 %s" % (index, item_index, key)
+                            )
+                            value = ""
+                        clean[key] = value.strip()
+                    if block_type == "examples":
+                        clean["note"] = str(item.get("note") or "").strip()
+                    out_items.append(clean)
+                out["items"] = out_items
+            else:
+                questions = block.get("questions")
+                if not isinstance(questions, list) or len(questions) < 3:
+                    errors.append("blocks[%d].questions 至少需要 3 道题" % index)
+                    questions = []
+                out_questions = []
+                for q_index, question in enumerate(questions):
+                    if not isinstance(question, dict):
+                        errors.append("blocks[%d].questions[%d] 必须为对象" % (index, q_index))
+                        continue
+                    qid = question.get("id")
+                    prompt = question.get("prompt")
+                    explanation = question.get("explanation")
+                    options = question.get("options")
+                    answer = question.get("answer")
+                    if not isinstance(qid, str) or not qid.strip():
+                        errors.append("blocks[%d].questions[%d] 缺少非空字符串字段 id" % (index, q_index))
+                        qid = ""
+                    elif qid in qids:
+                        errors.append("blocks[%d].questions[%d].id 在课时内重复" % (index, q_index))
+                    qids.add(qid)
+                    if not isinstance(prompt, str) or not prompt.strip():
+                        errors.append("blocks[%d].questions[%d] 缺少非空字符串字段 prompt" % (index, q_index))
+                        prompt = ""
+                    if not isinstance(explanation, str) or not explanation.strip():
+                        errors.append(
+                            "blocks[%d].questions[%d] 缺少非空字符串字段 explanation" % (index, q_index)
+                        )
+                        explanation = ""
+                    if (
+                        not isinstance(options, list)
+                        or len(options) < 2
+                        or not all(isinstance(opt, str) and opt.strip() for opt in options)
+                    ):
+                        errors.append("blocks[%d].questions[%d].options 至少需要 2 个选项" % (index, q_index))
+                        options = []
+                    elif len(set(opt.strip() for opt in options)) != len(options):
+                        errors.append("blocks[%d].questions[%d].options 存在重复选项" % (index, q_index))
+                    if (
+                        isinstance(answer, bool)
+                        or not isinstance(answer, int)
+                        or answer < 0
+                        or answer >= max(1, len(options))
+                    ):
+                        errors.append(
+                            "blocks[%d].questions[%d].answer 必须为合法索引" % (index, q_index)
+                        )
+                        answer = 0
+                    out_questions.append(
+                        {
+                            "id": qid.strip() if isinstance(qid, str) else "",
+                            "prompt": prompt.strip() if isinstance(prompt, str) else "",
+                            "options": [opt.strip() for opt in options if isinstance(opt, str)],
+                            "answer": answer,
+                            "explanation": explanation.strip() if isinstance(explanation, str) else "",
+                        }
+                    )
+                out["questions"] = out_questions
+            normalized_blocks.append(out)
+        if errors:
+            return None, "；".join(errors[:6])
+        published = payload.get("published", False)
+        if not isinstance(published, bool):
+            return None, "published 必须为布尔值。"
+        return {
+            "id": lesson_id,
+            "order": order,
+            "title": title.strip(),
+            "date": date,
+            "tags": [tag.strip() for tag in tags],
+            "summary": summary.strip(),
+            "blocks": normalized_blocks,
+            "published": published,
+        }, None
+
     def send(route, status, payload, cors):
         headers = {
             **cors,
@@ -7060,12 +7431,18 @@ def cloud_make_handler(mock):
             new_token = "tok-%d" % mock["seq"]
             mock["tokens"][new_token] = username
             mock["next_id"] += 1
+            mock["user_ids"][username] = mock["next_id"]
             send(
                 route,
                 201,
                 {
                     "token": new_token,
-                    "user": {"id": mock["next_id"], "username": username, "createdAt": "2026-12-16T08:00:00Z"},
+                    "user": {
+                        "id": uid(username),
+                        "username": username,
+                        "createdAt": "2026-12-16T08:00:00Z",
+                        "isAdmin": is_admin(username),
+                    },
                     "expiresAt": "2027-01-15T08:00:00Z",
                 },
                 cors,
@@ -7089,7 +7466,12 @@ def cloud_make_handler(mock):
                 200,
                 {
                     "token": new_token,
-                    "user": {"id": 1, "username": username, "createdAt": "2026-12-16T08:00:00Z"},
+                    "user": {
+                        "id": uid(username),
+                        "username": username,
+                        "createdAt": "2026-12-16T08:00:00Z",
+                        "isAdmin": is_admin(username),
+                    },
                     "expiresAt": "2027-01-15T08:00:00Z",
                 },
                 cors,
@@ -7269,13 +7651,413 @@ def cloud_make_handler(mock):
             )
             return
 
+        if path == "/api/users/search" and method == "GET":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            keyword = ((query.get("q") or [""])[0] or "").strip()
+            if len(keyword) > 32:
+                send(route, 400, {"error": {"message": "搜索关键词过长。", "code": "invalid_query"}}, cors)
+                return
+            if not keyword:
+                send(route, 200, {"query": "", "count": 0, "items": []}, cors)
+                return
+            names = [name for name in mock["users"] if name != user and keyword in name]
+            names.sort(key=lambda name: (0 if name == keyword else 1, len(name), name))
+            items = [
+                {
+                    "id": uid(name),
+                    "username": name,
+                    "createdAt": "2026-12-16T08:00:00Z",
+                    "relation": relation_of(user, name),
+                }
+                for name in names[:20]
+            ]
+            send(route, 200, {"query": keyword, "count": len(items), "items": items}, cors)
+            return
+
+        if path == "/api/friends/requests" and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            target_name = ((body or {}).get("username") or "").strip() if isinstance(body, dict) else ""
+            if not target_name:
+                send(route, 400, {"error": {"message": "请输入要添加的用户名。", "code": "invalid_input"}}, cors)
+                return
+            if len(target_name) > 64:
+                send(route, 400, {"error": {"message": "用户名格式不正确。", "code": "invalid_input"}}, cors)
+                return
+            if target_name not in mock["users"]:
+                send(route, 404, {"error": {"message": "找不到该用户。", "code": "user_not_found"}}, cors)
+                return
+            if target_name == user:
+                send(route, 400, {"error": {"message": "不能添加自己为好友。", "code": "self_friend"}}, cors)
+                return
+            relation = relation_of(user, target_name)
+            if relation == "friend":
+                send(route, 409, {"error": {"message": "你们已经是好友了。", "code": "already_friends"}}, cors)
+                return
+            if relation == "pending_out":
+                send(route, 409, {"error": {"message": "已发送过好友申请，请等待对方处理。", "code": "request_pending"}}, cors)
+                return
+            if relation == "pending_in":
+                send(
+                    route,
+                    409,
+                    {"error": {"message": "对方已向你发送好友申请，请在收到的申请中处理。", "code": "incoming_pending"}},
+                    cors,
+                )
+                return
+            mock["social_seq"] += 1
+            item = {
+                "id": mock["social_seq"],
+                "from": user,
+                "to": target_name,
+                "status": "pending",
+                "createdAt": "2026-12-16T10:00:00Z",
+            }
+            mock["friend_requests"].append(item)
+            send(
+                route,
+                201,
+                {
+                    "ok": True,
+                    "request": {
+                        "id": item["id"],
+                        "status": "pending",
+                        "to": {"id": uid(target_name), "username": target_name},
+                        "createdAt": item["createdAt"],
+                    },
+                },
+                cors,
+            )
+            return
+
+        if path == "/api/friends/requests" and method == "GET":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            pending = [
+                item
+                for item in mock["friend_requests"]
+                if item["to"] == user and item["status"] == "pending"
+            ]
+            pending.sort(key=lambda item: item["id"], reverse=True)
+            requests = [
+                {
+                    "id": item["id"],
+                    "from": {
+                        "id": uid(item["from"]),
+                        "username": item["from"],
+                        "createdAt": "2026-12-16T08:00:00Z",
+                    },
+                    "createdAt": item["createdAt"],
+                }
+                for item in pending
+            ]
+            send(route, 200, {"count": len(requests), "requests": requests}, cors)
+            return
+
+        friend_request_match = re.match(r"^/api/friends/requests/(\d+)/(accept|reject)$", path)
+        if friend_request_match and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            request_id = int(friend_request_match.group(1))
+            action = friend_request_match.group(2)
+            item = next((row for row in mock["friend_requests"] if row["id"] == request_id), None)
+            if not item:
+                send(route, 404, {"error": {"message": "好友申请不存在。", "code": "request_not_found"}}, cors)
+                return
+            if item["to"] != user:
+                send(route, 403, {"error": {"message": "只能处理发给自己的好友申请。", "code": "forbidden"}}, cors)
+                return
+            if item["status"] != "pending":
+                send(route, 409, {"error": {"message": "该好友申请已经处理过了。", "code": "request_processed"}}, cors)
+                return
+            if action == "accept":
+                item["status"] = "accepted"
+                since = "2026-12-16T10:05:00Z"
+                mock["friendships"].append(
+                    {"id": item["id"], "a": item["from"], "b": item["to"], "since": since}
+                )
+                send(
+                    route,
+                    200,
+                    {
+                        "ok": True,
+                        "request": {"id": request_id, "status": "accepted", "acceptedAt": since},
+                        "friend": {"id": uid(item["from"]), "username": item["from"], "since": since},
+                    },
+                    cors,
+                )
+                return
+            mock["friend_requests"] = [row for row in mock["friend_requests"] if row["id"] != request_id]
+            send(route, 200, {"ok": True}, cors)
+            return
+
+        if path == "/api/friends" and method == "GET":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            friends = friends_of(user)
+            send(route, 200, {"count": len(friends), "friends": friends}, cors)
+            return
+
+        friend_delete_match = re.match(r"^/api/friends/(\d+)$", path)
+        if friend_delete_match and method == "DELETE":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            friend_id = int(friend_delete_match.group(1))
+            target_name = uname(friend_id)
+            match = None
+            if target_name is not None:
+                for item in mock["friendships"]:
+                    if {item["a"], item["b"]} == {user, target_name}:
+                        match = item
+                        break
+            if not match:
+                send(route, 404, {"error": {"message": "好友关系不存在。", "code": "friend_not_found"}}, cors)
+                return
+            mock["friendships"] = [row for row in mock["friendships"] if row is not match]
+            send(route, 200, {"ok": True}, cors)
+            return
+
+        if path == "/api/classes" and method == "GET":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            mine = [
+                class_json(item, user)
+                for item in sorted(mock["classes"], key=lambda row: row["id"], reverse=True)
+                if user in item["members"]
+            ]
+            send(route, 200, {"count": len(mine), "classes": mine}, cors)
+            return
+
+        if path == "/api/classes" and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            name = str((body or {}).get("name") or "") if isinstance(body, dict) else ""
+            name = name.replace("\x00", "").strip()
+            if len(name) < 1 or len(name) > 40:
+                send(route, 400, {"error": {"message": "班级名称需为 1 到 40 个字符。", "code": "invalid_input"}}, cors)
+                return
+            mock["class_seq"] += 1
+            class_id = mock["class_seq"]
+            item = {
+                "id": class_id,
+                "name": name,
+                "inviteCode": "C%07d" % class_id,
+                "owner": user,
+                "members": [user],
+                "createdAt": "2026-12-16T10:00:00Z",
+            }
+            mock["classes"].append(item)
+            send(route, 201, {"ok": True, "class": class_json(item, user)}, cors)
+            return
+
+        if path == "/api/classes/join" and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            code = str((body or {}).get("inviteCode") or "") if isinstance(body, dict) else ""
+            code = code.strip().upper()
+            if not code or len(code) > 16:
+                send(route, 400, {"error": {"message": "请输入班级邀请码。", "code": "invalid_input"}}, cors)
+                return
+            item = next((row for row in mock["classes"] if row["inviteCode"] == code), None)
+            if not item:
+                send(route, 404, {"error": {"message": "邀请码无效，请检查后重试。", "code": "class_not_found"}}, cors)
+                return
+            already = user in item["members"]
+            if not already:
+                item["members"].append(user)
+            send(route, 200, {"ok": True, "alreadyMember": already, "class": class_json(item, user)}, cors)
+            return
+
+        class_leave_match = re.match(r"^/api/classes/(\d+)/leave$", path)
+        if class_leave_match and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            class_id = int(class_leave_match.group(1))
+            item = next((row for row in mock["classes"] if row["id"] == class_id), None)
+            if not item:
+                send(route, 404, {"error": {"message": "班级不存在。", "code": "class_not_found"}}, cors)
+                return
+            if user not in item["members"]:
+                send(route, 404, {"error": {"message": "你不在这个班级中。", "code": "not_class_member"}}, cors)
+                return
+            dissolved = item["owner"] == user
+            if dissolved:
+                mock["classes"] = [row for row in mock["classes"] if row["id"] != class_id]
+            else:
+                item["members"] = [name for name in item["members"] if name != user]
+            send(route, 200, {"ok": True, "dissolved": dissolved, "classId": class_id}, cors)
+            return
+
+        if path == "/api/lessons" and method == "GET":
+            if fail == "lessons_503":
+                send(route, 503, {"error": {"message": "课时服务暂时不可用，请稍后重试。", "code": "database_unavailable"}}, cors)
+                return
+            send(route, 200, public_lessons(), cors)
+            return
+
+        def require_admin_or_error():
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return False
+            if not is_admin(user):
+                send(
+                    route,
+                    403,
+                    {"error": {"message": "需要管理员权限。", "code": "admin_required"}},
+                    cors,
+                )
+                return False
+            return True
+
+        if path == "/api/admin/lessons" and method == "GET":
+            if not require_admin_or_error():
+                return
+            items = [copy_lesson(item, "online") for item in online_lessons()]
+            static_item = cloud_static_lesson_mock()
+            static = [
+                {
+                    "id": static_item["id"],
+                    "order": static_item["order"],
+                    "title": static_item["title"],
+                    "date": static_item["date"],
+                    "source": "static",
+                    "published": True,
+                }
+            ]
+            send(route, 200, {"count": len(items), "items": items, "static": static}, cors)
+            return
+
+        if path == "/api/admin/lessons" and method == "POST":
+            if not require_admin_or_error():
+                return
+            if not isinstance(body, dict):
+                send(route, 400, {"error": {"message": "课时数据需为 JSON 对象。", "code": "invalid_lesson"}}, cors)
+                return
+            lesson, error = validate_lesson(body)
+            if error:
+                send(route, 400, {"error": {"message": error, "code": "invalid_lesson"}}, cors)
+                return
+            if lesson["id"] == "001-a-row-greetings":
+                send(
+                    route,
+                    409,
+                    {"error": {"message": "该课时 ID 与静态课时冲突，请更换一个。", "code": "lesson_exists"}},
+                    cors,
+                )
+                return
+            if any(row["id"] == lesson["id"] for row in mock["lessons"]):
+                send(route, 409, {"error": {"message": "课时 ID 已存在，请更换一个。", "code": "lesson_exists"}}, cors)
+                return
+            stored = {
+                **lesson,
+                "source": "online",
+                "createdAt": "2026-12-16T10:00:00Z",
+                "updatedAt": "2026-12-16T10:00:00Z",
+            }
+            mock["lessons"].append(stored)
+            send(route, 201, {"ok": True, "lesson": copy_lesson(stored, "online")}, cors)
+            return
+
+        admin_lesson_match = re.match(r"^/api/admin/lessons/([^/]+)$", path)
+        if admin_lesson_match and method in ("PUT", "DELETE"):
+            if not require_admin_or_error():
+                return
+            lesson_id = urllib.parse.unquote(admin_lesson_match.group(1))
+            if method == "DELETE":
+                existing = next((row for row in mock["lessons"] if row["id"] == lesson_id), None)
+                if not existing:
+                    send(route, 404, {"error": {"message": "课时不存在。", "code": "lesson_not_found"}}, cors)
+                    return
+                mock["lessons"] = [row for row in mock["lessons"] if row["id"] != lesson_id]
+                send(route, 200, {"ok": True}, cors)
+                return
+            if not isinstance(body, dict):
+                send(route, 400, {"error": {"message": "课时数据需为 JSON 对象。", "code": "invalid_lesson"}}, cors)
+                return
+            lesson, error = validate_lesson(body, forced_id=lesson_id)
+            if error:
+                send(route, 400, {"error": {"message": error, "code": "invalid_lesson"}}, cors)
+                return
+            existing = next((row for row in mock["lessons"] if row["id"] == lesson_id), None)
+            if not existing:
+                send(route, 404, {"error": {"message": "课时不存在。", "code": "lesson_not_found"}}, cors)
+                return
+            stored = {
+                **lesson,
+                "source": "online",
+                "createdAt": existing.get("createdAt", "2026-12-16T10:00:00Z"),
+                "updatedAt": "2026-12-16T10:05:00Z",
+            }
+            mock["lessons"] = [
+                stored if row["id"] == lesson_id else row for row in mock["lessons"]
+            ]
+            send(route, 200, {"ok": True, "lesson": copy_lesson(stored, "online")}, cors)
+            return
+
         if path == "/api/leaderboard" and method == "GET":
             if fail == "leaderboard_503":
                 send(route, 503, {"error": {"message": "排行榜暂时不可用，请稍后重试。", "code": "database_unavailable"}}, cors)
                 return
             mode = (query.get("mode") or ["all"])[0] or "all"
-            items = mock["leaderboard"].get(mode, [])
-            send(route, 200, {"mode": mode, "limit": 20, "count": len(items), "items": items}, cors)
+            scope = ((query.get("scope") or ["global"])[0] or "global").strip().lower()
+            if scope not in ("global", "friends", "class"):
+                send(route, 400, {"error": {"message": "不支持的排行榜范围。", "code": "invalid_scope"}}, cors)
+                return
+            if scope in ("friends", "class") and (fail == "unauthorized" or not user):
+                unauthorized()
+                return
+            items = list(mock["leaderboard"].get(mode, []))
+            extra = {}
+            if scope == "friends":
+                allowed = {user} | {row["username"] for row in friends_of(user)}
+                items = [row for row in items if row.get("username") in allowed]
+            elif scope == "class":
+                raw_class_id = ((query.get("classId") or [""])[0] or "").strip()
+                if not raw_class_id:
+                    send(route, 400, {"error": {"message": "请先选择班级。", "code": "class_required"}}, cors)
+                    return
+                if not raw_class_id.isdigit() or len(raw_class_id) > 20 or int(raw_class_id) <= 0:
+                    send(route, 400, {"error": {"message": "班级参数不正确。", "code": "invalid_class"}}, cors)
+                    return
+                class_id = int(raw_class_id)
+                item = next((row for row in mock["classes"] if row["id"] == class_id), None)
+                if not item or user not in item["members"]:
+                    send(
+                        route,
+                        403,
+                        {"error": {"message": "你不在这个班级中，无法查看班级排行榜。", "code": "not_class_member"}},
+                        cors,
+                    )
+                    return
+                allowed = set(item["members"])
+                items = [row for row in items if row.get("username") in allowed]
+                extra["classId"] = class_id
+                extra["className"] = item["name"]
+            renanked = []
+            for index, row in enumerate(items, start=1):
+                copy_row = dict(row)
+                copy_row["rank"] = index
+                renanked.append(copy_row)
+            payload = {
+                "scope": scope,
+                "mode": mode,
+                "limit": 20,
+                "count": len(renanked),
+                "items": renanked,
+            }
+            payload.update(extra)
+            send(route, 200, payload, cors)
             return
 
         send(route, 404, {"error": {"message": "接口不存在。", "code": "not_found"}}, cors)
@@ -7315,9 +8097,11 @@ def test_cloud_account(browser):
         T.eq(page.locator("#cloud-restore").is_visible(), False, "未登录隐藏恢复按钮")
         T.eq(page.locator("#cloud-logout").is_visible(), False, "未登录隐藏退出按钮")
         T.eq(page.locator("#leaderboard h2").inner_text(), "个人排行榜", "默认排行榜仍为个人排行榜")
-        T.eq(page.locator("#leaderboard-scope [data-leaderboard-scope]").count(), 2, "排行榜提供个人榜/全站榜切换")
+        T.eq(page.locator("#leaderboard-scope [data-leaderboard-scope]").count(), 4, "排行榜提供个人榜/全站榜/好友榜/班级榜切换")
         T.check("个人榜" in page.locator('#leaderboard-scope [data-leaderboard-scope="personal"]').inner_text(), "个人榜按钮文案正确")
         T.check("全站榜" in page.locator('#leaderboard-scope [data-leaderboard-scope="global"]').inner_text(), "全站榜按钮文案正确")
+        T.check("好友榜" in page.locator('#leaderboard-scope [data-leaderboard-scope="friends"]').inner_text(), "好友榜按钮文案正确")
+        T.check("班级榜" in page.locator('#leaderboard-scope [data-leaderboard-scope="class"]').inner_text(), "班级榜按钮文案正确")
 
         normalized_cases = [
             ("", ""),
@@ -8430,6 +9214,18 @@ def test_cloud_mobile(browser):
                 ),
             )
             return
+        if parsed.path in ("/api/friends/requests", "/api/friends", "/api/classes"):
+            key = {
+                "/api/friends/requests": "requests",
+                "/api/friends": "friends",
+                "/api/classes": "classes",
+            }[parsed.path]
+            route.fulfill(
+                status=200,
+                headers=headers,
+                body=json.dumps({"count": 0, key: []}, ensure_ascii=False),
+            )
+            return
         route.fulfill(status=404, headers=headers, body=json.dumps({"error": {"message": "接口不存在。"}}, ensure_ascii=False))
 
     init_script = """
@@ -8489,6 +9285,1236 @@ def test_cloud_mobile(browser):
         assert_clean(monitor2, "360px 云端未登录界面")
     finally:
         context2.close()
+
+
+# ---------------------------------------------------------------------------
+# 14. 好友、班级与好友榜/班级榜（Mock API）
+# ---------------------------------------------------------------------------
+
+def wait_toast(page, substring, timeout=5000):
+    page.wait_for_function(
+        "(s) => { const el = document.getElementById('toast'); return !!el && el.textContent.indexOf(s) !== -1; }",
+        arg=substring,
+        timeout=timeout,
+    )
+
+
+def wait_social_ready(page, timeout=5000):
+    page.wait_for_function(
+        "() => { const s = window.KanaCloud.getState(); return s.social.loaded && !s.social.loading; }",
+        timeout=timeout,
+    )
+
+
+def register_cloud_user(page, username, password="secret123"):
+    page.fill("#cloud-username", username)
+    page.fill("#cloud-password", password)
+    page.click("#cloud-register")
+    page.wait_for_function(
+        "(u) => { const s = window.KanaCloud.getState(); return s.loggedIn && s.username === u; }",
+        arg=username,
+        timeout=5000,
+    )
+    wait_social_ready(page)
+
+
+def reload_to_progress(page):
+    page.reload(wait_until="load")
+    page.wait_for_selector("#chart-sections .kana-cell")
+    go_view(page, "progress")
+    wait_social_ready(page)
+
+
+def last_call(mock, path, method=None):
+    calls = [
+        c
+        for c in mock["calls"]
+        if c["path"] == path and (method is None or c["method"] == method)
+    ]
+    return calls[-1] if calls else None
+
+
+def test_cloud_social(browser):
+    def board_row(username, mode, time_ms, accuracy, detail):
+        return {
+            "rank": 0,
+            "username": username,
+            "mode": mode,
+            "timeMs": time_ms,
+            "accuracy": accuracy,
+            "detail": detail,
+            "date": "2026-12-16T08:00:00Z",
+        }
+
+    leaderboard = cloud_leaderboard_mock()
+    leaderboard["all"] = [
+        board_row("小明", "kana2romaji", 123000, 100, "平假名 · 清音 · 10 题"),
+        board_row("alice", "kana2romaji", 45000, 100, "看假名选罗马音"),
+        board_row("bob", "kana2romaji", 52000, 90, "看假名选罗马音"),
+        board_row("carol", "listening", 61000, 80, "听音"),
+    ]
+    leaderboard["kana2romaji"] = [row for row in leaderboard["all"] if row["mode"] == "kana2romaji"]
+    leaderboard["listening"] = [row for row in leaderboard["all"] if row["mode"] == "listening"]
+    leaderboard["flash"] = []
+
+    mock = {
+        "users": {},
+        "tokens": {},
+        "sync": {},
+        "scores": [],
+        "calls": [],
+        "fail": None,
+        "next_id": 0,
+        "seq": 0,
+        "options": 0,
+        "leaderboard": leaderboard,
+    }
+    handler = cloud_make_handler(mock)
+    context_a, page_a, monitor_a = new_context(browser, route_handler=handler)
+    context_b, page_b, monitor_b = new_context(browser, route_handler=handler)
+    context_c, page_c, monitor_c = new_context(browser, route_handler=handler)
+    try:
+        go_view(page_a, "progress")
+        register_cloud_user(page_a, "alice")
+        go_view(page_b, "progress")
+        register_cloud_user(page_b, "bob")
+        go_view(page_c, "progress")
+        register_cloud_user(page_c, "carol")
+        T.eq(mock["user_ids"].get("alice"), 1, "Mock 用户 ID 按注册顺序分配")
+        T.eq(mock["user_ids"].get("bob"), 2, "Mock 第二个用户 ID 正确")
+        T.eq(cloud_state(page_a)["isAdmin"], False, "普通用户 isAdmin 为 false")
+        T.check("没有收到新的好友申请" in page_a.locator("#social-panel").inner_text(), "初始无好友申请提示")
+        T.check("还没有好友，搜索用户名添加吧" in page_a.locator("#social-panel").inner_text(), "初始无好友提示")
+        T.check("还没有加入任何班级" in page_a.locator("#class-panel").inner_text(), "初始无班级提示")
+
+        # 搜索用户并发送好友申请
+        page_a.fill("#friend-search-input", "bob")
+        page_a.click("#friend-search-btn")
+        page_a.wait_for_selector('#friend-search-results [data-friend-username="bob"]')
+        bob_result = page_a.locator('#friend-search-results [data-friend-username="bob"]')
+        T.check("bob" in bob_result.inner_text() and "申请好友" in bob_result.inner_text(), "搜索到 bob 且显示申请好友按钮")
+        search_call = [c for c in mock["calls"] if c["path"] == "/api/users/search"][-1]
+        T.eq(search_call["query"], {"q": ["bob"]}, "用户搜索请求参数正确")
+        T.check(search_call["auth"].startswith("Bearer tok-"), "用户搜索携带 Bearer token")
+        T.check("bob" in page_a.locator("#friend-search-input").input_value(), "搜索输入框保留关键词")
+
+        page_a.click('[data-friend-add="bob"]')
+        page_a.wait_for_function("(u) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(u) !== -1; }", arg="已向「bob」发送好友申请。")
+        wait_social_ready(page_a)
+        add_call = last_call(mock, "/api/friends/requests", "POST")
+        T.eq(add_call["body"], {"username": "bob"}, "好友申请请求体正确")
+        T.check(add_call["auth"].startswith("Bearer tok-"), "好友申请携带鉴权")
+        T.check("已申请" in page_a.locator('#friend-search-results [data-friend-username="bob"]').inner_text(), "已申请状态在搜索结果中展示")
+
+        page_a.fill("#friend-search-input", "carol")
+        page_a.click("#friend-search-btn")
+        page_a.wait_for_selector('#friend-search-results [data-friend-username="carol"]')
+        page_a.click('[data-friend-add="carol"]')
+        page_a.wait_for_function("(u) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(u) !== -1; }", arg="已向「carol」发送好友申请。")
+        wait_social_ready(page_a)
+
+        page_a.fill("#friend-search-input", "zzz")
+        page_a.click("#friend-search-btn")
+        page_a.wait_for_function("() => { const el = document.querySelector('#friend-search-results-wrap .social-empty'); return !!el && el.textContent.indexOf('没有找到匹配的用户') !== -1; }")
+        T.check("没有找到匹配的用户" in page_a.locator("#friend-search-results-wrap").inner_text(), "搜索不存在用户显示空状态")
+
+        # bob 同意、carol 拒绝
+        reload_to_progress(page_b)
+        bob_request = page_b.locator(".friend-request-item")
+        T.eq(bob_request.count(), 1, "bob 收到 1 条好友申请")
+        T.check("alice" in bob_request.inner_text(), "bob 看到来自 alice 的好友申请")
+        page_b.click("[data-friend-accept]")
+        page_b.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="已同意，和「alice」成为好友。")
+        wait_social_ready(page_b)
+        T.eq(page_b.locator(".friend-request-item").count(), 0, "同意后待处理申请清空")
+        bob_friend_item = page_b.locator(".friend-item")
+        T.eq(bob_friend_item.count(), 1, "bob 好友列表增加 1 人")
+        T.check("alice" in bob_friend_item.inner_text(), "bob 好友列表显示 alice")
+        accept_call = [c for c in mock["calls"] if c["path"].startswith("/api/friends/requests/") and c["path"].endswith("/accept")]
+        T.eq(len(accept_call), 1, "同意好友申请调用 accept 接口一次")
+        T.check(accept_call[0]["auth"].startswith("Bearer tok-"), "同意好友申请携带鉴权")
+
+        reload_to_progress(page_c)
+        carol_request = page_c.locator(".friend-request-item")
+        T.eq(carol_request.count(), 1, "carol 收到 1 条好友申请")
+        T.check("alice" in carol_request.inner_text(), "carol 看到来自 alice 的好友申请")
+        page_c.click("[data-friend-reject]")
+        page_c.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="已拒绝好友申请。")
+        wait_social_ready(page_c)
+        T.eq(page_c.locator(".friend-request-item").count(), 0, "拒绝后待处理申请清空")
+        T.eq(page_c.locator(".friend-item").count(), 0, "拒绝后不建立好友关系")
+        T.eq([r for r in mock["friend_requests"] if r["to"] == "carol"], [], "Mock 中 carol 的申请已删除")
+
+        # alice 刷新后看到好友列表
+        reload_to_progress(page_a)
+        T.eq(page_a.locator(".friend-item").count(), 1, "alice 好友列表有 1 位好友")
+        T.eq(page_a.locator(".friend-item").get_attribute("data-friend-id"), str(mock["user_ids"]["bob"]), "好友项带好友用户 ID")
+        T.check("bob" in page_a.locator(".friend-item").inner_text(), "alice 好友列表显示 bob")
+        T.check("好友 1 · 待处理 0" in page_a.locator("#social-panel").inner_text(), "好友数量统计正确")
+
+        # 好友榜
+        page_a.click('#leaderboard-scope [data-leaderboard-scope="friends"]')
+        page_a.wait_for_function("() => { const s = window.KanaCloud.getState(); return s.leaderboardScope === 'friends' && !s.globalBoard.loading && s.globalBoard.items.length === 2; }")
+        T.eq(page_a.locator("#leaderboard h2").inner_text(), "好友排行榜", "好友榜标题正确")
+        T.check("仅好友 · 每用户取最好成绩 · Top 20" in page_a.locator("#leaderboard").inner_text(), "好友榜说明文案正确")
+        T.eq(page_a.locator("#leaderboard .global-rank-row .rank-user").all_inner_texts(), ["alice", "bob"], "好友榜只显示自己和好友")
+        T.eq(page_a.locator("#leaderboard .global-rank-row .rank-no").all_inner_texts(), ["1", "2"], "好友榜名次重新排列")
+        friends_call = last_call(mock, "/api/leaderboard")
+        T.eq(friends_call["query"], {"mode": ["all"], "scope": ["friends"]}, "好友榜请求参数正确")
+        T.check(friends_call["auth"].startswith("Bearer tok-"), "好友榜请求携带鉴权")
+        T.eq(cloud_state(page_a)["globalBoard"]["scope"], "friends", "前端状态记录好友榜范围")
+
+        # 未登录提示
+        anon_ctx, anon_page, anon_monitor = new_context(browser, route_handler=handler)
+        try:
+            calls_before = len(mock["calls"])
+            go_view(anon_page, "progress")
+            anon_page.click('#leaderboard-scope [data-leaderboard-scope="friends"]')
+            anon_page.wait_for_function("() => { const h = document.querySelector('#leaderboard h2'); return !!h && h.textContent === '好友排行榜'; }")
+            T.check("好友排行榜需要登录" in anon_page.locator("#leaderboard").inner_text(), "未登录查看好友榜显示登录提示")
+            T.check("请先在上方「云端账号」登录，再查看好友排行榜" in anon_page.locator("#leaderboard").inner_text(), "好友榜登录提示文案完整")
+            anon_page.click('#leaderboard-scope [data-leaderboard-scope="class"]')
+            anon_page.wait_for_function("() => { const h = document.querySelector('#leaderboard h2'); return !!h && h.textContent === '班级排行榜'; }")
+            T.check("班级排行榜需要登录" in anon_page.locator("#leaderboard").inner_text(), "未登录查看班级榜显示登录提示")
+            T.eq(len(mock["calls"]), calls_before, "未登录查看好友榜/班级榜不发起 API 请求")
+            assert_clean(anon_monitor, "未登录好友榜与班级榜")
+        finally:
+            anon_ctx.close()
+
+        # 删除好友：取消与确认
+        bob_id = mock["user_ids"]["bob"]
+        delete_dialogs = []
+
+        def dismiss_delete(dialog):
+            delete_dialogs.append(dialog.message)
+            dialog.dismiss()
+
+        page_a.once("dialog", dismiss_delete)
+        page_a.click('[data-friend-delete="%d"]' % bob_id)
+        page_a.wait_for_timeout(150)
+        T.eq(len(delete_dialogs), 1, "删除好友弹出确认框")
+        T.check("删除好友「bob」" in delete_dialogs[0], "删除好友确认文案包含好友名")
+        T.eq(page_a.locator(".friend-item").count(), 1, "取消删除好友保留好友关系")
+        T.eq([c for c in mock["calls"] if c["path"].startswith("/api/friends/") and c["method"] == "DELETE"], [], "取消删除不发起 DELETE 请求")
+
+        page_a.once("dialog", lambda dialog: dialog.accept())
+        page_a.click('[data-friend-delete="%d"]' % bob_id)
+        page_a.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="已删除好友「bob」。")
+        wait_social_ready(page_a)
+        T.eq(page_a.locator(".friend-item").count(), 0, "确认删除好友后好友列表清空")
+        page_a.wait_for_function("() => { const s = window.KanaCloud.getState(); return !s.globalBoard.loading && s.globalBoard.items.length === 1; }")
+        T.eq(page_a.locator("#leaderboard .global-rank-row .rank-user").all_inner_texts(), ["alice"], "删除好友后好友榜只剩自己")
+        delete_call = last_call(mock, "/api/friends/%d" % bob_id, "DELETE")
+        T.check(delete_call is not None and delete_call["auth"].startswith("Bearer tok-"), "删除好友发起 DELETE 且携带鉴权")
+        reload_to_progress(page_b)
+        T.eq(page_b.locator(".friend-item").count(), 0, "删除好友后对方好友列表同步清空")
+
+        # 创建班级与邀请码
+        page_a.fill("#class-name-input", "日语一班")
+        page_a.click("#class-create-btn")
+        page_a.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="班级已创建，邀请码：")
+        wait_social_ready(page_a)
+        classes = cloud_state(page_a)["social"]["classes"]
+        T.eq(len(classes), 1, "创建班级后我的班级有 1 个")
+        class1 = classes[0]
+        code1 = class1["inviteCode"]
+        T.check(bool(re.match(r"^[A-Z0-9]{8}$", code1)), "邀请码为 8 位大写字母数字")
+        T.eq(class1["memberCount"], 1, "创建者自动成为班级成员")
+        T.eq(class1["isOwner"], True, "创建者标记 isOwner=true")
+        T.check("班级已创建，邀请码：" + code1 in page_a.locator("#social-message").inner_text(), "创建成功提示包含邀请码")
+        T.eq(page_a.locator(".class-invite-code").inner_text(), code1, "班级列表展示邀请码")
+        T.eq(page_a.locator(".class-item .class-badge").inner_text(), "创建者", "创建者显示创建者标记")
+
+        page_a.click('[data-class-copy="%s"]' % code1)
+        wait_toast(page_a, "邀请码已复制：" + code1)
+        T.check("邀请码已复制：" + code1 in page_a.locator("#toast").inner_text(), "复制邀请码提示正确")
+
+        page_a.fill("#class-name-input", "日语二班（进阶班）")
+        page_a.click("#class-create-btn")
+        page_a.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="班级已创建，邀请码：")
+        wait_social_ready(page_a)
+        classes = cloud_state(page_a)["social"]["classes"]
+        T.eq(len(classes), 2, "创建第二个班级后我的班级有 2 个")
+        by_name = {item["name"]: item for item in classes}
+        class1 = by_name["日语一班"]
+        class2 = by_name["日语二班（进阶班）"]
+        code1 = class1["inviteCode"]
+        code2 = class2["inviteCode"]
+        T.check(code1 != code2, "不同班级邀请码唯一")
+        T.eq(len(set(item["inviteCode"] for item in mock["classes"])), 2, "Mock 中班级邀请码互不重复")
+        T.eq(page_a.locator(".class-item").count(), 2, "班级列表显示 2 个班级")
+
+        page_a.fill("#class-invite-input", "BADCODE1")
+        page_a.click("#class-join-btn")
+        page_a.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="邀请码无效，请检查后重试。")
+        T.check("邀请码无效，请检查后重试。" in page_a.locator("#social-message").inner_text(), "无效邀请码显示中文错误")
+        T.eq(cloud_state(page_a)["social"]["actionBusy"], "", "错误后操作忙碌状态复位")
+
+        page_a.fill("#class-invite-input", code1)
+        page_a.click("#class-join-btn")
+        page_a.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="你已经在该班级「日语一班」中。")
+        wait_social_ready(page_a)
+        class1 = next(item for item in cloud_state(page_a)["social"]["classes"] if item["name"] == "日语一班")
+        T.eq(class1["memberCount"], 1, "重复加入自己的班级不增加成员")
+        join_call = last_call(mock, "/api/classes/join", "POST")
+        T.eq(join_call["body"], {"inviteCode": code1}, "加入班级请求体为邀请码")
+
+        # bob 加入班级 1，carol 加入班级 2
+        reload_to_progress(page_b)
+        page_b.fill("#class-invite-input", code1)
+        page_b.click("#class-join-btn")
+        page_b.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="已加入班级「日语一班」。")
+        wait_social_ready(page_b)
+        bob_classes = cloud_state(page_b)["social"]["classes"]
+        T.eq(len(bob_classes), 1, "bob 加入 1 个班级")
+        T.eq(bob_classes[0]["id"], class1["id"], "bob 加入的是日语一班")
+        T.eq(bob_classes[0]["memberCount"], 2, "bob 加入后成员数为 2")
+        T.eq(bob_classes[0]["isOwner"], False, "bob 不是创建者")
+        class1_dom = page_b.locator('.class-item[data-class-id="%s"]' % class1["id"])
+        T.check("2 人" in class1_dom.inner_text(), "bob 班级列表显示 2 人")
+        T.eq(class1_dom.locator(".class-badge").count(), 0, "非创建者不显示创建者标记")
+        T.check("退出班级" in class1_dom.inner_text(), "非创建者按钮为退出班级")
+
+        reload_to_progress(page_c)
+        page_c.fill("#class-invite-input", code2)
+        page_c.click("#class-join-btn")
+        page_c.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="已加入班级「日语二班（进阶班）」。")
+        wait_social_ready(page_c)
+        carol_classes = cloud_state(page_c)["social"]["classes"]
+        T.eq(len(carol_classes), 1, "carol 加入 1 个班级")
+        T.eq(carol_classes[0]["id"], class2["id"], "carol 加入的是日语二班")
+        T.eq(carol_classes[0]["memberCount"], 2, "carol 加入后班级 2 成员数为 2")
+        T.eq(carol_classes[0]["isOwner"], False, "carol 不是创建者")
+
+        reload_to_progress(page_a)
+        classes = cloud_state(page_a)["social"]["classes"]
+        class1 = next(item for item in classes if item["id"] == class1["id"])
+        class2 = next(item for item in classes if item["id"] == class2["id"])
+        T.eq(class1["memberCount"], 2, "alice 看到班级 1 有 2 人")
+        T.eq(class2["memberCount"], 2, "alice 看到班级 2 有 2 人")
+
+        # 班级榜与班级切换
+        page_a.click('#leaderboard-scope [data-leaderboard-scope="class"]')
+        page_a.wait_for_function(
+            "(cid) => { const s = window.KanaCloud.getState(); return s.leaderboardScope === 'class' && s.globalBoard.classId === cid && !s.globalBoard.loading && s.globalBoard.items.length === 2; }",
+            arg=str(class2["id"]),
+        )
+        T.eq(page_a.locator("#leaderboard h2").inner_text(), "班级排行榜", "班级榜标题正确")
+        T.check(
+            "班级成员「日语二班（进阶班）」 · 每用户取最好成绩 · Top 20" in page_a.locator("#leaderboard").inner_text(),
+            "班级榜副标题包含当前班级名",
+        )
+        T.eq(page_a.locator("#leaderboard .global-rank-row .rank-user").all_inner_texts(), ["alice", "carol"], "班级 2 榜只显示班级成员")
+        T.eq(page_a.locator("#leaderboard-class-select option").count(), 2, "班级榜提供切换班级下拉框")
+        T.eq(page_a.locator("#leaderboard-class-select").input_value(), str(class2["id"]), "下拉框默认选中当前班级")
+        class_call = last_call(mock, "/api/leaderboard")
+        T.eq(class_call["query"], {"mode": ["all"], "scope": ["class"], "classId": [str(class2["id"])]}, "班级榜请求携带 scope 与 classId")
+        T.check(class_call["auth"].startswith("Bearer tok-"), "班级榜请求携带鉴权")
+        T.eq(cloud_state(page_a)["globalBoard"]["className"], "日语二班（进阶班）", "前端状态记录班级名")
+
+        page_a.click('[data-class-view="%s"]' % class1["id"])
+        page_a.wait_for_function(
+            "(cid) => { const s = window.KanaCloud.getState(); return s.globalBoard.classId === cid && !s.globalBoard.loading && s.globalBoard.items.length === 2; }",
+            arg=str(class1["id"]),
+        )
+        T.eq(page_a.locator("#leaderboard .global-rank-row .rank-user").all_inner_texts(), ["alice", "bob"], "切换到班级 1 后显示其成员")
+        T.eq(page_a.locator("#leaderboard-class-select").input_value(), str(class1["id"]), "看班级榜按钮同步下拉框选中项")
+        T.eq(last_call(mock, "/api/leaderboard")["query"]["classId"], [str(class1["id"])], "看班级榜按钮按班级 ID 请求")
+        T.check("班级成员「日语一班」" in page_a.locator("#leaderboard h2").locator("xpath=..").inner_text(), "班级榜副标题随班级切换")
+
+        page_a.select_option("#leaderboard-class-select", str(class2["id"]))
+        page_a.wait_for_function(
+            "(cid) => { const s = window.KanaCloud.getState(); return s.globalBoard.classId === cid && !s.globalBoard.loading && s.globalBoard.items.length === 2; }",
+            arg=str(class2["id"]),
+        )
+        T.eq(page_a.locator("#leaderboard .global-rank-row .rank-user").all_inner_texts(), ["alice", "carol"], "下拉切换班级后榜单更新")
+        T.eq(last_call(mock, "/api/leaderboard")["query"]["classId"], [str(class2["id"])], "下拉切换班级按新班级 ID 请求")
+
+        bob_token = page_b.evaluate("() => JSON.parse(localStorage.getItem('kanacho:cloud:v1')).token")
+        nonmember = page_b.evaluate(
+            """async ({ token, cid }) => {
+              const r = await fetch('/api/leaderboard?mode=all&scope=class&classId=' + cid, {
+                headers: { Authorization: 'Bearer ' + token }
+              });
+              return { status: r.status, body: await r.json() };
+            }""",
+            {"token": bob_token, "cid": str(class2["id"])},
+        )
+        T.eq(nonmember["status"], 403, "非班级成员请求班级榜返回 403")
+        T.eq(nonmember["body"]["error"]["message"], "你不在这个班级中，无法查看班级排行榜。", "非班级成员请求班级榜错误文案正确")
+
+        # 成员退出班级：取消与确认
+        reload_to_progress(page_b)
+        leave_dialogs = []
+
+        def dismiss_leave(dialog):
+            leave_dialogs.append(dialog.message)
+            dialog.dismiss()
+
+        page_b.once("dialog", dismiss_leave)
+        page_b.click('[data-class-leave="%s"]' % class1["id"])
+        page_b.wait_for_timeout(150)
+        T.eq(len(leave_dialogs), 1, "退出班级弹出确认框")
+        T.check("确定退出班级「日语一班」吗？" in leave_dialogs[0], "退出班级确认文案正确")
+        T.eq(page_b.locator(".class-item").count(), 1, "取消退出保留班级成员关系")
+        T.eq(len(next(item for item in mock["classes"] if item["id"] == class1["id"])["members"]), 2, "取消退出不改变班级成员")
+
+        page_b.once("dialog", lambda dialog: dialog.accept())
+        page_b.click('[data-class-leave="%s"]' % class1["id"])
+        page_b.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="已退出班级「日语一班」。")
+        wait_social_ready(page_b)
+        T.eq(page_b.locator(".class-item").count(), 0, "确认退出后 bob 我的班级清空")
+        T.eq(next(item for item in mock["classes"] if item["id"] == class1["id"])["members"], ["alice"], "bob 退出后班级 1 仅剩创建者")
+        leave_call = last_call(mock, "/api/classes/%d/leave" % class1["id"], "POST")
+        T.check(leave_call is not None and leave_call["auth"].startswith("Bearer tok-"), "退出班级携带鉴权")
+
+        reload_to_progress(page_a)
+        class1 = next(item for item in cloud_state(page_a)["social"]["classes"] if item["id"] == class1["id"])
+        T.eq(class1["memberCount"], 1, "bob 退出后 alice 看到班级 1 仅剩 1 人")
+        page_a.click('#leaderboard-scope [data-leaderboard-scope="class"]')
+        page_a.wait_for_function(
+            "(cid) => { const s = window.KanaCloud.getState(); return s.globalBoard.classId === cid && !s.globalBoard.loading && s.globalBoard.items.length === 2; }",
+            arg=str(class2["id"]),
+        )
+        page_a.click('[data-class-view="%s"]' % class1["id"])
+        page_a.wait_for_function(
+            "(cid) => { const s = window.KanaCloud.getState(); return s.globalBoard.classId === cid && !s.globalBoard.loading && s.globalBoard.items.length === 1; }",
+            arg=str(class1["id"]),
+        )
+        T.eq(page_a.locator("#leaderboard .global-rank-row .rank-user").all_inner_texts(), ["alice"], "成员退出后班级榜只显示剩余成员")
+
+        # 创建者解散班级
+        dissolve_dialogs = []
+
+        def accept_dissolve(dialog):
+            dissolve_dialogs.append(dialog.message)
+            dialog.accept()
+
+        page_a.once("dialog", accept_dissolve)
+        page_a.click('[data-class-leave="%s"]' % class1["id"])
+        page_a.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="班级已解散。")
+        wait_social_ready(page_a)
+        T.eq(len(dissolve_dialogs), 1, "解散班级弹出确认框")
+        T.check("退出将解散班级并移除所有成员" in dissolve_dialogs[0], "解散班级确认文案提示移除所有成员")
+        T.eq(cloud_state(page_a)["social"]["classes"][0]["id"], class2["id"], "解散后只剩班级 2")
+        T.eq([item["id"] for item in mock["classes"]], [class2["id"]], "Mock 中班级 1 已解散")
+        page_a.wait_for_function(
+            "(cid) => { const s = window.KanaCloud.getState(); return s.globalBoard.classId === cid && !s.globalBoard.loading && s.globalBoard.items.length === 2; }",
+            arg=str(class2["id"]),
+        )
+        T.eq(page_a.locator("#leaderboard .global-rank-row .rank-user").all_inner_texts(), ["alice", "carol"], "解散当前班级后自动切到剩余班级榜")
+        T.check("班级成员「日语二班（进阶班）」" in page_a.locator("#leaderboard").inner_text(), "解散后班级榜副标题切到剩余班级")
+
+        # 普通成员退出班级 2
+        reload_to_progress(page_c)
+        page_c.once("dialog", lambda dialog: dialog.accept())
+        page_c.click('[data-class-leave="%s"]' % class2["id"])
+        page_c.wait_for_function("(s) => { const el = document.getElementById('social-message'); return !!el && el.textContent.indexOf(s) !== -1; }", arg="已退出班级「日语二班（进阶班）」。")
+        wait_social_ready(page_c)
+        T.eq(page_c.locator(".class-item").count(), 0, "carol 退出后我的班级清空")
+        T.eq(next(item for item in mock["classes"] if item["id"] == class2["id"])["members"], ["alice"], "carol 退出后班级 2 仅剩创建者")
+        reload_to_progress(page_a)
+        class2_now = next(item for item in cloud_state(page_a)["social"]["classes"] if item["id"] == class2["id"])
+        T.eq(class2_now["memberCount"], 1, "carol 退出后 alice 看到班级 2 仅剩 1 人")
+
+        T.eq(page_a.evaluate("window.__xss || null"), None, "好友与班级流程未执行注入脚本")
+        assert_cloud_clean(monitor_a, "好友与班级 alice")
+        assert_cloud_clean(monitor_b, "好友与班级 bob")
+        assert_cloud_clean(monitor_c, "好友与班级 carol")
+    finally:
+        context_a.close()
+        context_b.close()
+        context_c.close()
+
+    # 移动端 390/360 长用户名与长班级名无横向溢出
+    long_user = "超长用户名测试一二三四"
+    long_friend = "超长好友用户名测试一二三四五六"
+    long_class_name = ("超长班级名称测试一二三四五六七八九十" + "ABCDEFGHIJKLMNOPQRST")[:40]
+    mock["users"][long_user] = "secret123"
+    mock["users"][long_friend] = "secret123"
+    mock["tokens"]["tok-long-mobile"] = long_user
+    mock["user_ids"][long_user] = 900
+    mock["user_ids"][long_friend] = 901
+    mock["friendships"].append(
+        {"id": 9001, "a": long_user, "b": long_friend, "since": "2026-12-16T10:00:00Z"}
+    )
+    mock["classes"].append(
+        {
+            "id": 900,
+            "name": long_class_name,
+            "inviteCode": "LONGCL01",
+            "owner": long_user,
+            "members": [long_user, long_friend],
+            "createdAt": "2026-12-16T10:00:00Z",
+        }
+    )
+    mock["leaderboard"]["all"].extend(
+        [
+            board_row(long_user, "kana2romaji", 3600000, 100, "非常长的成绩说明文字测试移动端换行是否正常不会横向溢出"),
+            board_row(long_friend, "listening", 3599000, 92, "听音 · 超长说明"),
+        ]
+    )
+    long_init = """
+    (() => {
+      localStorage.setItem('kanacho:cloud:v1', JSON.stringify(%s));
+    })();
+    """ % json.dumps(
+        {
+            "serverUrl": "",
+            "token": "tok-long-mobile",
+            "user": {"id": 900, "username": long_user, "isAdmin": False},
+            "expiresAt": "2027-01-15T08:00:00Z",
+            "lastSyncAt": "",
+            "syncVersion": 0,
+        },
+        ensure_ascii=False,
+    )
+    context_m, page_m, monitor_m = new_context(
+        browser,
+        viewport={"width": 390, "height": 844},
+        mobile=True,
+        init_script=long_init,
+        route_handler=handler,
+    )
+    try:
+        go_view(page_m, "progress")
+        wait_social_ready(page_m)
+        T.check(long_friend in page_m.locator("#social-panel").inner_text(), "移动端好友列表显示长用户名")
+        T.check(long_class_name in page_m.locator("#class-panel").inner_text(), "移动端班级面板显示长班级名")
+        assert_no_overflow(page_m, "390px 好友与班级（长名称）")
+        page_m.click('#leaderboard-scope [data-leaderboard-scope="friends"]')
+        page_m.wait_for_function("() => { const s = window.KanaCloud.getState(); return !s.globalBoard.loading && s.globalBoard.items.length === 2; }")
+        assert_no_overflow(page_m, "390px 好友榜（长用户名）")
+        page_m.click('#leaderboard-scope [data-leaderboard-scope="class"]')
+        page_m.wait_for_function("() => { const s = window.KanaCloud.getState(); return s.globalBoard.classId === '900' && !s.globalBoard.loading && s.globalBoard.items.length === 2; }")
+        assert_no_overflow(page_m, "390px 班级榜（长班级名）")
+        page_m.set_viewport_size({"width": 360, "height": 780})
+        page_m.wait_for_timeout(150)
+        assert_no_overflow(page_m, "360px 好友班级（长名称）")
+        page_m.screenshot(path=str(ARTIFACTS / "mobile-360-social-class.png"))
+        assert_cloud_clean(monitor_m, "移动端长用户名与班级名")
+    finally:
+        context_m.close()
+
+
+# ---------------------------------------------------------------------------
+# 15. 在线课时与管理员课程管理（Mock API）
+# ---------------------------------------------------------------------------
+
+def test_course_online_admin(browser):
+    mock = {
+        "users": {},
+        "tokens": {},
+        "sync": {},
+        "scores": [],
+        "calls": [],
+        "fail": None,
+        "next_id": 0,
+        "seq": 0,
+        "options": 0,
+        "leaderboard": cloud_leaderboard_mock(),
+        "admins": ["lessonadmin"],
+    }
+    handler = cloud_make_handler(mock)
+    init_script = "window.KANACHO_BACKEND = true;"
+
+    context, page, monitor = new_context(browser, init_script=init_script, route_handler=handler)
+    try:
+        page.wait_for_function("() => { const c = window.KanaCloud.getState().course; return c.loaded && !c.loading; }")
+        T.eq([c["path"] for c in mock["calls"]], ["/api/lessons"], "有后端时页面加载仅请求公开课时接口")
+        T.eq(mock["calls"][0]["method"], "GET", "公开课时接口使用 GET")
+        T.eq(mock["calls"][0]["auth"], "", "公开课时接口无需登录")
+        T.eq(cloud_state(page)["course"]["lessonCount"], 1, "初始合并课程包含 1 节静态课时")
+
+        go_view(page, "progress")
+        register_cloud_user(page, "normaluser")
+        T.eq(cloud_state(page)["isAdmin"], False, "普通用户 isAdmin=false")
+        go_view(page, "course")
+        page.wait_for_selector("#course-app .course-hero")
+        T.eq(page.locator("#course-admin-open").count(), 0, "普通用户不显示课程管理入口")
+        T.eq(page.locator(".course-card").count(), 1, "普通用户看到静态课程目录")
+        T.check("内置课时" in page.locator(".course-card .course-source-badge").inner_text(), "静态课时显示内置课时来源标记")
+
+        token = page.evaluate("() => JSON.parse(localStorage.getItem('kanacho:cloud:v1')).token")
+        probes = page.evaluate(
+            """async (token) => {
+              const headers = {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + token
+              };
+              const cases = [
+                ['list', 'GET', '/api/admin/lessons', undefined],
+                ['create', 'POST', '/api/admin/lessons', { title: 'x' }],
+                ['update', 'PUT', '/api/admin/lessons/001-a-row-greetings', { title: 'x' }],
+                ['delete', 'DELETE', '/api/admin/lessons/001-a-row-greetings', undefined]
+              ];
+              const out = {};
+              for (const [key, method, path, body] of cases) {
+                const res = await fetch(path, {
+                  method,
+                  headers,
+                  body: body ? JSON.stringify(body) : undefined
+                });
+                out[key] = { status: res.status, body: await res.json() };
+              }
+              return out;
+            }""",
+            token,
+        )
+        for key in ("list", "create", "update", "delete"):
+            T.eq(probes[key]["status"], 403, "普通用户访问管理员课时接口 %s 返回 403" % key)
+            T.eq(probes[key]["body"]["error"]["code"], "admin_required", "普通用户 %s 错误码为 admin_required" % key)
+            T.eq(probes[key]["body"]["error"]["message"], "需要管理员权限。", "普通用户 %s 错误文案正确" % key)
+        assert_cloud_clean(monitor, "普通用户课程权限")
+    finally:
+        context.close()
+
+    context2, page2, monitor2 = new_context(browser, init_script=init_script, route_handler=handler)
+    try:
+        go_view(page2, "progress")
+        register_cloud_user(page2, "lessonadmin")
+        T.eq(cloud_state(page2)["isAdmin"], True, "管理员用户 isAdmin=true")
+        go_view(page2, "course")
+        page2.wait_for_selector("#course-app .course-hero")
+        T.eq(page2.locator("#course-admin-open").count(), 1, "管理员显示课程管理入口")
+        T.eq(page2.locator("#course-admin-open").inner_text().strip(), "课程管理", "课程管理入口文案正确")
+        page2.click("#course-admin-open")
+        page2.wait_for_selector("#course-admin-title")
+        T.eq(page2.locator("#course-admin-title").inner_text(), "课程管理", "进入课程管理面板")
+        page2.wait_for_function("() => { const c = window.KanaCloud.getState().course; return c.adminOpen && !c.adminLoading; }")
+        admin_get = last_call(mock, "/api/admin/lessons", "GET")
+        T.check(admin_get is not None and admin_get["auth"].startswith("Bearer tok-"), "课程管理加载在线课时携带鉴权")
+        admin_state = cloud_state(page2)["course"]
+        T.eq(admin_state["adminItems"], [], "初始没有在线课时")
+        T.eq(len(admin_state["adminStaticLessons"]), 1, "课程管理返回静态课时只读索引")
+        T.eq(page2.locator(".admin-lesson-static").count(), 1, "课程管理展示静态课时索引")
+        static_text = page2.locator(".admin-lesson-static").inner_text()
+        T.check("001-a-row-greetings" in static_text and "内置课时" in static_text and "只读" in static_text, "静态课时索引标明 ID、来源与只读")
+        T.eq(page2.locator("[data-admin-edit]").count(), 0, "静态课时不提供编辑按钮")
+        T.check("还没有在线课时" in page2.locator(".admin-section").first.inner_text(), "在线课时为空时显示空状态")
+
+        page2.click("#course-admin-new")
+        page2.wait_for_selector("#course-admin-form")
+        T.eq(page2.locator("[data-admin-add-block]").count(), 5, "动态表单提供五种内容块添加按钮")
+        T.eq(
+            page2.locator("[data-admin-add-block]").all_inner_texts(),
+            ["添加讲解", "添加例句", "添加词汇", "添加易错点", "添加小测"],
+            "内容块添加按钮文案正确",
+        )
+        type_options = page2.locator('[data-admin-block-type="0"] option').all_inner_texts()
+        for token_text in ("讲解（text）", "例句（examples）", "词汇（vocab）", "易错点（pitfalls）", "小测（quiz）"):
+            T.check(any(token_text in item for item in type_options), "内容块类型下拉包含 " + token_text)
+        T.eq(page2.locator('[data-admin-field="order"]').input_value(), "2", "新建课时默认序号为现有最大序号+1")
+        T.eq(page2.locator('[data-admin-field="published"]').is_checked(), False, "新建课时默认保存为草稿")
+
+        # 保存校验失败
+        page2.click("#course-admin-save")
+        page2.wait_for_function("() => { const el = document.getElementById('course-admin-message'); return !!el && el.textContent.indexOf('保存失败') !== -1; }")
+        fail_text = page2.locator("#course-admin-message").inner_text()
+        T.check("保存失败：" in fail_text and "title" in fail_text, "保存校验失败显示中文错误详情")
+        T.eq(page2.locator("#course-admin-form").count(), 1, "保存失败后保留动态表单")
+        T.eq(cloud_state(page2)["course"]["adminItems"], [], "校验失败不会创建在线课时")
+
+        # 动态增删内容块、子项与题目
+        for block_type in ("examples", "vocab", "pitfalls", "quiz"):
+            page2.click('[data-admin-add-block="%s"]' % block_type)
+        block_types = page2.locator(".admin-block").evaluate_all(
+            "(els) => els.map((el) => el.dataset.adminBlockTypeValue)"
+        )
+        T.eq(block_types, ["text", "examples", "vocab", "pitfalls", "quiz"], "动态表单支持五种内容块")
+
+        page2.click('[data-admin-add-item="1"]')
+        T.eq(page2.locator('.admin-block[data-admin-block-wrap="1"] .admin-subitem').count(), 2, "例句块可添加子项")
+        page2.click('[data-admin-remove-item="1:1"]')
+        T.eq(page2.locator('.admin-block[data-admin-block-wrap="1"] .admin-subitem').count(), 1, "例句块可移除子项")
+        page2.click('[data-admin-add-question="4"]')
+        T.eq(page2.locator('.admin-block[data-admin-block-wrap="4"] .admin-subitem').count(), 2, "小测块可添加题目")
+        page2.click('[data-admin-remove-question="4:1"]')
+        T.eq(page2.locator('.admin-block[data-admin-block-wrap="4"] .admin-subitem').count(), 1, "小测块可移除题目")
+        page2.click('[data-admin-add-question="4"]')
+        page2.click('[data-admin-add-question="4"]')
+        T.eq(page2.locator('.admin-block[data-admin-block-wrap="4"] .admin-subitem').count(), 3, "小测块可增加到 3 道题")
+
+        page2.click('[data-admin-add-block="pitfalls"]')
+        T.eq(page2.locator(".admin-block").count(), 6, "可继续添加临时内容块")
+        page2.select_option('[data-admin-block-type="5"]', "vocab")
+        T.eq(
+            page2.locator('[data-admin-block-wrap="5"]').get_attribute("data-admin-block-type-value"),
+            "vocab",
+            "切换内容块类型为 vocab",
+        )
+        T.eq(page2.locator('[data-admin-block-wrap="5"] [data-admin-item-field="word"]').count(), 1, "切换类型后渲染词汇字段")
+        page2.click('[data-admin-remove-block="5"]')
+        T.eq(page2.locator(".admin-block").count(), 5, "可删除临时内容块")
+
+        # 填写完整课时（五种内容块）
+        page2.fill('[data-admin-field="title"]', "在线课时：さ行入门")
+        page2.fill('[data-admin-field="id"]', "002-sa-row")
+        page2.fill('[data-admin-field="order"]', "2")
+        page2.fill('[data-admin-field="date"]', "2026-12-17")
+        page2.fill('[data-admin-field="tags"]', "入门，在线")
+        page2.fill('[data-admin-field="summary"]', "在线课时：认识さ行假名与常用句型。")
+
+        page2.fill('[data-admin-block="0"][data-admin-block-field="id"]', "text-1")
+        page2.fill('[data-admin-block="0"][data-admin-block-field="title"]', "讲解")
+        page2.fill(
+            '[data-admin-block="0"][data-admin-block-field="paragraphsText"]',
+            "第一段：さ行包括さしすせそ。\n第二段：注意し读作 shi。",
+        )
+
+        page2.fill('[data-admin-block="1"][data-admin-block-field="id"]', "examples-1")
+        page2.fill('[data-admin-block="1"][data-admin-block-field="title"]', "例句")
+        page2.fill('[data-admin-block="1"][data-admin-item="0"][data-admin-item-field="ja"]', "さようなら")
+        page2.fill('[data-admin-block="1"][data-admin-item="0"][data-admin-item-field="kana"]', "さようなら")
+        page2.fill('[data-admin-block="1"][data-admin-item="0"][data-admin-item-field="romaji"]', "sayounara")
+        page2.fill('[data-admin-block="1"][data-admin-item="0"][data-admin-item-field="zh"]', "再见")
+        page2.fill('[data-admin-block="1"][data-admin-item="0"][data-admin-item-field="note"]', "日常告别")
+
+        page2.fill('[data-admin-block="2"][data-admin-block-field="id"]', "vocab-1")
+        page2.fill('[data-admin-block="2"][data-admin-block-field="title"]', "词汇")
+        page2.fill('[data-admin-block="2"][data-admin-item="0"][data-admin-item-field="word"]', "咲く")
+        page2.fill('[data-admin-block="2"][data-admin-item="0"][data-admin-item-field="kana"]', "さく")
+        page2.fill('[data-admin-block="2"][data-admin-item="0"][data-admin-item-field="romaji"]', "saku")
+        page2.fill('[data-admin-block="2"][data-admin-item="0"][data-admin-item-field="meaning"]', "开花")
+
+        page2.fill('[data-admin-block="3"][data-admin-block-field="id"]', "pitfalls-1")
+        page2.fill('[data-admin-block="3"][data-admin-block-field="title"]', "易错点")
+        page2.fill('[data-admin-block="3"][data-admin-item="0"][data-admin-item-field="title"]', "し 的读音")
+        page2.fill('[data-admin-block="3"][data-admin-item="0"][data-admin-item-field="text"]', "し 读作 shi，不是 si。")
+
+        page2.fill('[data-admin-block="4"][data-admin-block-field="id"]', "quiz-1")
+        page2.fill('[data-admin-block="4"][data-admin-block-field="title"]', "小测")
+        quiz_data = [
+            ("q1", "「さ」的罗马音是？", "sa\nshi\nsu", "0", "さ读作 sa。"),
+            ("q2", "「し」的罗马音是？", "sa\nshi\nsu", "1", "し读作 shi。"),
+            ("q3", "「す」的罗马音是？", "sa\nshi\nsu", "2", "す读作 su。"),
+        ]
+        for qi, (qid, prompt, options_text, answer, explanation) in enumerate(quiz_data):
+            prefix = '[data-admin-block="4"][data-admin-question="%d"]' % qi
+            page2.fill(prefix + '[data-admin-question-field="id"]', qid)
+            page2.fill(prefix + '[data-admin-question-field="answer"]', answer)
+            page2.fill(prefix + '[data-admin-question-field="prompt"]', prompt)
+            page2.fill(prefix + '[data-admin-question-field="optionsText"]', options_text)
+            page2.fill(prefix + '[data-admin-question-field="explanation"]', explanation)
+
+        page2.click("#course-admin-save")
+        page2.wait_for_function(
+            "() => { const c = window.KanaCloud.getState().course; return c.adminItems.some((item) => item.id === '002-sa-row') && !c.adminLoading; }"
+        )
+        page2.wait_for_function("() => { const el = document.getElementById('course-admin-message'); return !!el && el.textContent.indexOf('课时已创建。') !== -1; }")
+        post_calls = [
+            c
+            for c in mock["calls"]
+            if c["path"] == "/api/admin/lessons" and c["method"] == "POST" and c["user"] == "lessonadmin"
+        ]
+        T.eq(len(post_calls), 2, "校验失败与成功创建各发起一次 POST 请求")
+        create_body = post_calls[-1]["body"]
+        T.check(post_calls[-1]["auth"].startswith("Bearer tok-"), "创建课时携带管理员鉴权")
+        T.eq(create_body["id"], "002-sa-row", "创建请求包含课时 ID")
+        T.eq(create_body["order"], 2, "创建请求序号正确")
+        T.eq(create_body["title"], "在线课时：さ行入门", "创建请求标题正确")
+        T.eq(create_body["date"], "2026-12-17", "创建请求日期正确")
+        T.eq(create_body["tags"], ["入门", "在线"], "创建请求标签拆分正确")
+        T.eq(create_body["summary"], "在线课时：认识さ行假名与常用句型。", "创建请求简介正确")
+        T.eq(create_body["published"], False, "创建请求保存为草稿")
+        T.eq(
+            [block["type"] for block in create_body["blocks"]],
+            ["text", "examples", "vocab", "pitfalls", "quiz"],
+            "创建请求包含五种内容块",
+        )
+        T.eq(
+            create_body["blocks"][0]["paragraphs"],
+            ["第一段：さ行包括さしすせそ。", "第二段：注意し读作 shi。"],
+            "讲解段落按换行拆分",
+        )
+        T.eq(
+            create_body["blocks"][1]["items"][0],
+            {"ja": "さようなら", "kana": "さようなら", "romaji": "sayounara", "zh": "再见", "note": "日常告别"},
+            "例句字段序列化正确",
+        )
+        T.eq(
+            create_body["blocks"][2]["items"][0],
+            {"word": "咲く", "kana": "さく", "romaji": "saku", "meaning": "开花"},
+            "词汇字段序列化正确",
+        )
+        T.eq(
+            create_body["blocks"][3]["items"][0],
+            {"title": "し 的读音", "text": "し 读作 shi，不是 si。"},
+            "易错点字段序列化正确",
+        )
+        T.eq(
+            create_body["blocks"][4]["questions"][1],
+            {"id": "q2", "prompt": "「し」的罗马音是？", "options": ["sa", "shi", "su"], "answer": 1, "explanation": "し读作 shi。"},
+            "小测题目序列化正确",
+        )
+        draft_item = page2.locator('.admin-lesson-item[data-admin-lesson-id="002-sa-row"]')
+        T.eq(draft_item.count(), 1, "在线课时列表显示新课时")
+        T.check("草稿" in draft_item.inner_text() and "在线课时：さ行入门" in draft_item.inner_text(), "在线课时列表显示标题与草稿状态")
+        created = cloud_state(page2)["course"]["adminItems"][0]
+        T.eq(created["source"], "online", "在线课时带 online 来源")
+        T.eq(created["published"], False, "新建课时已发布状态为 false")
+
+        public_probe = page2.evaluate("async () => { const r = await fetch('/api/lessons'); return await r.json(); }")
+        T.eq(public_probe["count"], 1, "草稿课时不出现在公开课时接口")
+        T.eq(public_probe["sources"], {"static": 1, "online": 0}, "公开课时来源统计不含草稿")
+
+        page2.click("#course-admin-back")
+        page2.wait_for_selector("#course-app .course-hero")
+        T.eq(page2.locator(".course-card").count(), 1, "草稿课时不在课程目录显示")
+        T.eq(page2.locator('[data-course-lesson-id="002-sa-row"]').count(), 0, "课程目录未渲染草稿课时")
+
+        # 编辑并发布
+        page2.click("#course-admin-open")
+        page2.wait_for_function("() => { const c = window.KanaCloud.getState().course; return c.adminOpen && !c.adminLoading && c.adminItems.length === 1; }")
+        page2.click('[data-admin-edit="002-sa-row"]')
+        page2.wait_for_selector("#course-admin-form")
+        T.eq(page2.locator('[data-admin-field="id"]').input_value(), "002-sa-row", "编辑表单回填课时 ID")
+        T.eq(page2.locator('[data-admin-field="id"]').get_attribute("readonly"), "", "编辑表单课时 ID 只读")
+        T.eq(page2.locator('[data-admin-field="title"]').input_value(), "在线课时：さ行入门", "编辑表单回填标题")
+        T.eq(page2.locator(".admin-block").count(), 5, "编辑表单回填 5 个内容块")
+        T.eq(page2.locator('[data-admin-block="1"][data-admin-item="0"][data-admin-item-field="ja"]').input_value(), "さようなら", "编辑表单回填例句子项")
+        T.eq(page2.locator('[data-admin-block="4"][data-admin-question="1"][data-admin-question-field="prompt"]').input_value(), "「し」的罗马音是？", "编辑表单回填小测题目")
+        page2.fill('[data-admin-field="title"]', "在线课时：さ行进阶")
+        page2.check('[data-admin-field="published"]')
+        page2.click("#course-admin-save")
+        page2.wait_for_function(
+            "() => { const c = window.KanaCloud.getState().course; return c.adminItems.some((item) => item.id === '002-sa-row' && item.title === '在线课时：さ行进阶' && item.published === true) && !c.adminLoading; }"
+        )
+        page2.wait_for_function("() => { const el = document.getElementById('course-admin-message'); return !!el && el.textContent.indexOf('课时已更新。') !== -1; }")
+        put_call = last_call(mock, "/api/admin/lessons/002-sa-row", "PUT")
+        T.check(put_call is not None and put_call["auth"].startswith("Bearer tok-"), "更新课时携带管理员鉴权")
+        T.eq(put_call["body"]["id"], "002-sa-row", "更新请求体包含课时 ID")
+        T.eq(put_call["body"]["title"], "在线课时：さ行进阶", "更新请求标题正确")
+        T.eq(put_call["body"]["published"], True, "更新请求发布状态为 true")
+        T.check("已发布" in page2.locator('.admin-lesson-item[data-admin-lesson-id="002-sa-row"]').inner_text(), "列表显示已发布状态")
+
+        public_probe = page2.evaluate("async () => { const r = await fetch('/api/lessons'); return await r.json(); }")
+        T.eq(public_probe["count"], 2, "发布后公开课时接口合并静态与在线课时")
+        T.eq(public_probe["sources"], {"static": 1, "online": 1}, "公开课时来源统计正确")
+        T.eq([item["source"] for item in public_probe["lessons"]], ["static", "online"], "公开课时按顺序标记来源")
+        T.eq(public_probe["lessons"][1]["title"], "在线课时：さ行进阶", "公开在线课时标题为更新后的值")
+
+        page2.click("#course-admin-back")
+        page2.wait_for_selector("#course-app .course-hero")
+        T.eq(page2.locator(".course-card").count(), 2, "发布后课程目录显示 2 节课时")
+        T.eq(page2.locator("#course-list-count").inner_text(), "显示 2 / 2 节", "课程目录数量提示正确")
+        cards = page2.locator(".course-card")
+        T.eq(cards.nth(0).get_attribute("data-course-lesson-id"), "001-a-row-greetings", "课程目录先显示静态课时")
+        T.eq(cards.nth(1).get_attribute("data-course-lesson-id"), "002-sa-row", "课程目录后显示在线课时")
+        T.eq(cards.nth(0).locator(".course-source-badge").inner_text(), "内置课时", "静态卡片来源徽章为内置课时")
+        T.eq(cards.nth(1).locator(".course-source-badge").inner_text(), "在线课时", "在线卡片来源徽章为在线课时")
+        T.eq(cards.nth(1).locator(".course-source-badge").get_attribute("data-course-source"), "online", "在线卡片标记 data-course-source=online")
+
+        page2.click('.course-card[data-course-lesson-id="002-sa-row"]')
+        page2.wait_for_selector(".course-lesson-title")
+        T.eq(page2.locator(".course-lesson-title").inner_text(), "在线课时：さ行进阶", "在线课时详情显示标题")
+        T.check("第 2 / 2 课" in page2.locator(".course-lesson-order").inner_text(), "在线课时详情显示序号")
+        T.check("在线课时" in page2.locator(".course-lesson-head .course-source-badge").inner_text(), "课时详情显示在线来源徽章")
+        lesson_block_types = page2.locator(".course-block").evaluate_all(
+            "(els) => els.map((el) => el.dataset.blockType)"
+        )
+        T.eq(lesson_block_types, ["text", "examples", "vocab", "pitfalls", "quiz"], "在线课时渲染五种内容块")
+        T.check("第一段：さ行包括さしすせそ。" in page2.locator(".course-block-text").inner_text(), "在线课时渲染讲解")
+        T.check("さようなら" in page2.locator(".course-example").inner_text(), "在线课时渲染例句")
+        T.check("咲く" in page2.locator(".course-vocab-item").inner_text(), "在线课时渲染词汇")
+        T.check("し 的读音" in page2.locator(".course-pitfall").inner_text(), "在线课时渲染易错点")
+        T.eq(page2.locator(".course-quiz-item").count(), 3, "在线课时渲染 3 道小测题")
+        page2.locator('.course-quiz-item[data-quiz-qid="q2"] .course-quiz-option').nth(1).click()
+        page2.wait_for_selector('.course-quiz-item[data-quiz-qid="q2"] .course-question-feedback')
+        T.check("答对了" in page2.locator('.course-quiz-item[data-quiz-qid="q2"] .course-question-feedback').inner_text(), "在线课时小测可作答并判定正确")
+
+        # 删除课时：取消与确认
+        page2.click("#course-back")
+        page2.wait_for_selector("#course-app .course-hero")
+        page2.click("#course-admin-open")
+        page2.wait_for_function("() => { const c = window.KanaCloud.getState().course; return c.adminOpen && !c.adminLoading && c.adminItems.length === 1; }")
+        delete_dialogs = []
+
+        def dismiss_delete_lesson(dialog):
+            delete_dialogs.append(dialog.message)
+            dialog.dismiss()
+
+        page2.once("dialog", dismiss_delete_lesson)
+        page2.click('[data-admin-delete="002-sa-row"]')
+        page2.wait_for_timeout(150)
+        T.eq(len(delete_dialogs), 1, "删除课时弹出确认框")
+        T.check("在线课时：さ行进阶" in delete_dialogs[0] and "无法恢复" in delete_dialogs[0], "删除确认框包含标题与不可恢复提示")
+        T.eq(page2.locator('.admin-lesson-item[data-admin-lesson-id="002-sa-row"]').count(), 1, "取消删除保留在线课时")
+        T.eq(len(cloud_state(page2)["course"]["adminItems"]), 1, "取消删除不改变列表数据")
+        T.eq(last_call(mock, "/api/admin/lessons/002-sa-row", "DELETE"), None, "取消删除不发起 DELETE 请求")
+
+        page2.once("dialog", lambda dialog: dialog.accept())
+        page2.click('[data-admin-delete="002-sa-row"]')
+        page2.wait_for_function("() => { const c = window.KanaCloud.getState().course; return !c.adminLoading && c.adminItems.length === 0; }")
+        page2.wait_for_function("() => { const el = document.getElementById('course-admin-message'); return !!el && el.textContent.indexOf('课时已删除。') !== -1; }")
+        delete_call = last_call(mock, "/api/admin/lessons/002-sa-row", "DELETE")
+        T.check(delete_call is not None and delete_call["auth"].startswith("Bearer tok-"), "删除课时携带管理员鉴权")
+        T.eq(page2.locator('.admin-lesson-item[data-admin-lesson-id="002-sa-row"]').count(), 0, "确认删除后在线课时列表清空")
+        T.check("还没有在线课时" in page2.locator(".admin-section").first.inner_text(), "删除后显示在线课时空状态")
+        page2.click("#course-admin-back")
+        page2.wait_for_selector("#course-app .course-hero")
+        T.eq(page2.locator(".course-card").count(), 1, "删除在线课时后课程目录只剩静态课时")
+        public_probe = page2.evaluate("async () => { const r = await fetch('/api/lessons'); return await r.json(); }")
+        T.eq(public_probe["count"], 1, "删除后公开课时接口只剩静态课时")
+        assert_cloud_clean(monitor2, "管理员在线课程管理")
+    finally:
+        context2.close()
+
+    # 移动端 390/360 课程管理与在线课时无横向溢出
+    mock["admins"] = ["lessonadmin", "mobileadmin"]
+    mock["lessons"].append(
+        {
+            "id": "009-long-online-lesson",
+            "order": 9,
+            "title": "超长在线课时标题：从あ行到な行假名与日常问候综合复习练习",
+            "date": "2026-12-17",
+            "tags": ["入门", "复习", "长标签测试"],
+            "summary": "这是一个用于测试移动端排版的超长课时简介，包含さようなら和ありがとうございます等日常表达。",
+            "blocks": [
+                {
+                    "id": "text-1",
+                    "type": "text",
+                    "title": "讲解",
+                    "paragraphs": ["很长很长的讲解段落，用来检查移动端卡片和表单在窄屏下不会产生横向溢出。"],
+                },
+                {
+                    "id": "examples-1",
+                    "type": "examples",
+                    "title": "例句",
+                    "items": [
+                        {
+                            "ja": "さようなら",
+                            "kana": "さようなら",
+                            "romaji": "sayounara",
+                            "zh": "再见",
+                            "note": "用于较长时间的分别",
+                        }
+                    ],
+                },
+                {
+                    "id": "quiz-1",
+                    "type": "quiz",
+                    "title": "小测",
+                    "questions": [
+                        {"id": "lq1", "prompt": "「さ」的罗马音是？", "options": ["sa", "shi", "su"], "answer": 0, "explanation": "さ读作 sa。"},
+                        {"id": "lq2", "prompt": "「し」的罗马音是？", "options": ["sa", "shi", "su"], "answer": 1, "explanation": "し读作 shi。"},
+                        {"id": "lq3", "prompt": "「す」的罗马音是？", "options": ["sa", "shi", "su"], "answer": 2, "explanation": "す读作 su。"},
+                    ],
+                },
+            ],
+            "published": True,
+            "source": "online",
+            "createdAt": "2026-12-17T09:00:00Z",
+            "updatedAt": "2026-12-17T09:00:00Z",
+        }
+    )
+    context3, page3, monitor3 = new_context(
+        browser,
+        viewport={"width": 390, "height": 844},
+        mobile=True,
+        init_script=init_script,
+        route_handler=handler,
+    )
+    try:
+        go_view(page3, "progress")
+        register_cloud_user(page3, "mobileadmin")
+        go_view(page3, "course")
+        page3.wait_for_function("() => { const c = window.KanaCloud.getState().course; return c.loaded && !c.loading; }")
+        page3.wait_for_selector("#course-app .course-hero")
+        T.eq(page3.locator(".course-card").count(), 2, "移动端课程目录显示静态与在线课时")
+        assert_no_overflow(page3, "390px 课程目录（长在线课时）")
+        page3.click("#course-admin-open")
+        page3.wait_for_function("() => { const c = window.KanaCloud.getState().course; return c.adminOpen && !c.adminLoading && c.adminItems.length === 1; }")
+        assert_no_overflow(page3, "390px 课程管理列表")
+        page3.click("#course-admin-new")
+        page3.wait_for_selector("#course-admin-form")
+        page3.click('[data-admin-add-block="examples"]')
+        page3.click('[data-admin-add-block="quiz"]')
+        page3.click('[data-admin-add-question="2"]')
+        page3.click('[data-admin-add-question="2"]')
+        assert_no_overflow(page3, "390px 动态课时表单")
+        page3.set_viewport_size({"width": 360, "height": 780})
+        page3.wait_for_timeout(150)
+        assert_no_overflow(page3, "360px 动态课时表单")
+        page3.screenshot(path=str(ARTIFACTS / "mobile-360-course-admin.png"))
+        assert_cloud_clean(monitor3, "移动端课程管理")
+    finally:
+        context3.close()
+
+
+# ---------------------------------------------------------------------------
+# 16. 学习数据导出与导入
+# ---------------------------------------------------------------------------
+
+def test_backup_export_import(browser):
+    export_store = {
+        "stats": {"total": 42, "correct": 40, "bestStreak": 7, "sessions": 3, "byMode": {}},
+        "known": {"h:あ": True},
+        "mastery": {"h:あ": "known"},
+        "reviewQueue": [],
+        "wrong": {},
+        "lessons": {},
+        "records": [
+            {
+                "id": "r1",
+                "category": "kana2romaji",
+                "timeMs": 41000,
+                "accuracy": 95,
+                "date": "2026-12-16T08:00:00.000Z",
+                "detail": "导出测试成绩",
+                "newRecord": True,
+            }
+        ],
+        "recent": {},
+        "goal": {"dailyTarget": 20, "days": {}, "stamps": 0},
+        "srs": {},
+        "course": {"completed": {}, "lastLessonId": "", "quiz": {}},
+        "prefs": {
+            "chartScript": "kata",
+            "practiceScript": "hira",
+            "scope": "seion",
+            "count": 10,
+            "memoryLevel": "4x3",
+            "chartMask": False,
+            "sound": True,
+        },
+    }
+    import_store = {
+        "stats": {"total": 99, "correct": 88, "bestStreak": 11, "sessions": 5, "byMode": {}},
+        "known": {"k:ア": True},
+        "mastery": {"k:ア": "known"},
+        "reviewQueue": [],
+        "wrong": {},
+        "lessons": {},
+        "records": [
+            {
+                "id": "i1",
+                "category": "flash",
+                "timeMs": 30000,
+                "accuracy": 100,
+                "date": "2026-12-15T06:00:00.000Z",
+                "detail": "导入测试成绩",
+                "newRecord": True,
+            }
+        ],
+        "recent": {},
+        "goal": {"dailyTarget": 15, "days": {}, "stamps": 0},
+        "srs": {},
+        "course": {"completed": {}, "lastLessonId": "", "quiz": {}},
+        "prefs": {
+            "chartScript": "hira",
+            "practiceScript": "kata",
+            "scope": "all",
+            "count": 15,
+            "memoryLevel": "4x3",
+            "chartMask": False,
+            "sound": False,
+        },
+    }
+    wrapped_store = {
+        **import_store,
+        "stats": {"total": 123, "correct": 120, "bestStreak": 12, "sessions": 6, "byMode": {}},
+        "goal": {"dailyTarget": 25, "days": {}, "stamps": 0},
+    }
+    cloud_fixture = {
+        "serverUrl": "",
+        "token": "SECRET_CLOUD_TOKEN_ABC123",
+        "user": {"id": 9, "username": "备份用户", "isAdmin": False},
+        "expiresAt": "2027-01-15T08:00:00Z",
+        "lastSyncAt": "2026-12-16T09:00:00Z",
+        "syncVersion": 2,
+    }
+    tutor_fixture = {
+        "settings": {"baseUrl": "", "apiKey": "SECRET_TUTOR_KEY_XYZ789", "model": "local-test-model"},
+        "messages": [{"role": "user", "content": "你好", "at": 1700000000000}],
+        "voice": {"recogLang": "zh-CN", "autoSpeak": False, "voiceURI": "", "mode": False},
+        "live": {
+            "apiKey": "SECRET_LIVE_KEY_QWE456",
+            "model": "gemini-2.5-flash-native-audio-preview-09-2025",
+            "voice": "Zephyr",
+        },
+    }
+    init_script = """
+    (() => {
+      localStorage.setItem('kanacho:v1', JSON.stringify(%s));
+      localStorage.setItem('kanacho:cloud:v1', JSON.stringify(%s));
+      localStorage.setItem('kanacho:tutor:v1', JSON.stringify(%s));
+    })();
+    """ % (
+        json.dumps(export_store, ensure_ascii=False),
+        json.dumps(cloud_fixture, ensure_ascii=False),
+        json.dumps(tutor_fixture, ensure_ascii=False),
+    )
+    api_calls = []
+
+    def backup_route(route):
+        request = route.request
+        parsed = urllib.parse.urlsplit(request.url)
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+        }
+        if request.method == "OPTIONS":
+            route.fulfill(
+                status=204,
+                headers={
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+                    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept",
+                },
+                body="",
+            )
+            return
+        api_calls.append((request.method, parsed.path))
+        if parsed.path == "/api/friends/requests":
+            route.fulfill(status=200, headers=headers, body=json.dumps({"count": 0, "requests": []}))
+        elif parsed.path == "/api/friends":
+            route.fulfill(status=200, headers=headers, body=json.dumps({"count": 0, "friends": []}))
+        elif parsed.path == "/api/classes":
+            route.fulfill(status=200, headers=headers, body=json.dumps({"count": 0, "classes": []}))
+        else:
+            route.fulfill(
+                status=404,
+                headers=headers,
+                body=json.dumps({"error": {"message": "接口不存在。", "code": "not_found"}}, ensure_ascii=False),
+            )
+
+    context, page, monitor = new_context(
+        browser, init_script=init_script, route_handler=backup_route
+    )
+    try:
+        go_view(page, "progress")
+        wait_social_ready(page)
+        T.eq(page.locator("#backup-panel").count(), 1, "学习记录页显示学习数据导出/导入面板")
+        T.eq(page.locator("#export-data").count(), 1, "提供导出学习数据按钮")
+        T.eq(page.locator("#import-data").count(), 1, "提供导入学习数据按钮")
+        T.eq(page.locator("#import-file").get_attribute("accept"), ".json,application/json", "导入文件选择器限制 JSON")
+        T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "42", "初始学习统计渲染正确")
+
+        api_before = len(api_calls)
+        with page.expect_download() as download_info:
+            page.click("#export-data")
+        download = download_info.value
+        filename = download.suggested_filename
+        T.check(bool(re.match(r"^kanacho-backup-\d{8}-\d{6}\.json$", filename)), "导出文件名为 kanacho-backup-YYYYMMDD-HHMMSS.json")
+        export_path = Path(download.path())
+        export_text = export_path.read_text(encoding="utf-8")
+        exported = json.loads(export_text)
+        T.eq(exported.get("format"), "kanacho-learning-backup", "导出 JSON 包含 format 字段")
+        T.eq(exported.get("version"), 1, "导出 JSON 版本为 1")
+        T.check(isinstance(exported.get("exportedAt"), str) and exported["exportedAt"].endswith("Z"), "导出 JSON 包含 ISO 导出时间")
+        T.eq(exported.get("data", {}).get("stats", {}).get("total"), 42, "导出数据包含当前学习统计")
+        T.eq(exported.get("data", {}).get("prefs", {}).get("chartScript"), "kata", "导出数据包含偏好设置")
+        T.check("SECRET_CLOUD_TOKEN_ABC123" not in export_text, "导出文件不含云端登录令牌")
+        T.check("SECRET_TUTOR_KEY_XYZ789" not in export_text, "导出文件不含 AI 助教 API Key")
+        T.check("SECRET_LIVE_KEY_QWE456" not in export_text, "导出文件不含 Live API Key")
+        T.check("kanacho:cloud:v1" not in export_text and "kanacho:tutor:v1" not in export_text, "导出文件不含云端/助教存储键")
+        wait_toast(page, "已导出学习数据")
+        T.eq(len(api_calls), api_before, "导出不发起云端接口请求")
+        cloud_saved = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.eq(cloud_saved["token"], "SECRET_CLOUD_TOKEN_ABC123", "导出后云端登录令牌保持不变")
+        tutor_saved = json.loads(page.evaluate("localStorage.getItem('kanacho:tutor:v1')"))
+        T.eq(tutor_saved["settings"]["apiKey"], "SECRET_TUTOR_KEY_XYZ789", "导出后助教 API Key 保持不变")
+
+        dialog_state = {"mode": "dismiss", "messages": []}
+
+        def on_dialog(dialog):
+            dialog_state["messages"].append(dialog.message)
+            if dialog_state["mode"] == "accept":
+                dialog.accept()
+            else:
+                dialog.dismiss()
+
+        page.on("dialog", on_dialog)
+
+        def trigger_import(name, content_text):
+            file_path = ARTIFACTS / name
+            file_path.write_text(content_text, encoding="utf-8")
+            page.evaluate(
+                "() => { const el = document.getElementById('toast'); if (el) { el.textContent = ''; el.classList.remove('is-show'); } }"
+            )
+            with page.expect_file_chooser() as chooser_info:
+                page.click("#import-data")
+            chooser_info.value.set_files(str(file_path))
+
+        # 无效 JSON
+        dialog_state["messages"].clear()
+        trigger_import("backup-invalid.json", "{not valid json")
+        wait_toast(page, "导入文件不是有效的 JSON")
+        T.eq(dialog_state["messages"], [], "无效 JSON 不弹出覆盖确认")
+        T.eq(get_store(page)["stats"]["total"], 42, "无效 JSON 不改变本地学习数据")
+
+        # 非学习数据对象
+        dialog_state["messages"].clear()
+        trigger_import("backup-wrong-shape.json", json.dumps({"foo": "bar"}))
+        wait_toast(page, "不是有效的学习数据文件")
+        T.eq(dialog_state["messages"], [], "非学习数据不弹出覆盖确认")
+        T.eq(get_store(page)["stats"]["total"], 42, "非学习数据不改变本地学习数据")
+
+        # 数组格式
+        dialog_state["messages"].clear()
+        trigger_import("backup-array.json", "[1, 2, 3]")
+        wait_toast(page, "导入文件格式不正确")
+        T.eq(dialog_state["messages"], [], "数组格式不弹出覆盖确认")
+        T.eq(get_store(page)["stats"]["total"], 42, "数组格式不改变本地学习数据")
+
+        # 取消覆盖确认
+        dialog_state["mode"] = "dismiss"
+        dialog_state["messages"].clear()
+        trigger_import("backup-cancel.json", json.dumps(wrapped_store, ensure_ascii=False))
+        wait_toast(page, "已取消导入")
+        T.eq(len(dialog_state["messages"]), 1, "导入有效数据弹出覆盖确认")
+        T.check("导入将覆盖当前浏览器里的全部学习数据" in dialog_state["messages"][0], "导入覆盖确认文案正确")
+        T.eq(get_store(page)["stats"]["total"], 42, "取消导入不覆盖本地学习数据")
+        T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "42", "取消导入后界面统计不变")
+
+        # 确认导入原始 store 对象
+        dialog_state["mode"] = "accept"
+        dialog_state["messages"].clear()
+        trigger_import("backup-raw-store.json", json.dumps(import_store, ensure_ascii=False))
+        wait_toast(page, "已导入学习数据")
+        T.eq(len(dialog_state["messages"]), 1, "原始 store 导入弹出一次确认")
+        raw_store = get_store(page)
+        T.eq(raw_store["stats"]["total"], 99, "原始 store 导入写入累计答题")
+        T.eq(raw_store["stats"]["correct"], 88, "原始 store 导入写入正确数")
+        T.eq(raw_store["goal"]["dailyTarget"], 15, "原始 store 导入写入每日目标")
+        T.eq(raw_store["prefs"]["chartScript"], "hira", "原始 store 导入写入偏好设置")
+        T.eq(raw_store["records"][0]["detail"], "导入测试成绩", "原始 store 导入写入成绩记录")
+        T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "99", "导入后界面统计立即刷新")
+        cloud_after = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.eq(cloud_after["token"], "SECRET_CLOUD_TOKEN_ABC123", "导入学习数据不覆盖云端登录令牌")
+        T.eq(cloud_after["user"]["username"], "备份用户", "导入学习数据不覆盖云端用户信息")
+        tutor_after = json.loads(page.evaluate("localStorage.getItem('kanacho:tutor:v1')"))
+        T.eq(tutor_after["settings"]["apiKey"], "SECRET_TUTOR_KEY_XYZ789", "导入学习数据不覆盖助教 API Key")
+        T.eq(tutor_after["live"]["apiKey"], "SECRET_LIVE_KEY_QWE456", "导入学习数据不覆盖 Live API Key")
+
+        # 确认导入包装格式
+        wrapper = {
+            "format": "kanacho-learning-backup",
+            "version": 1,
+            "exportedAt": "2026-12-17T02:00:00.000Z",
+            "data": wrapped_store,
+        }
+        dialog_state["messages"].clear()
+        trigger_import("backup-wrapper.json", json.dumps(wrapper, ensure_ascii=False))
+        wait_toast(page, "已导入学习数据")
+        T.eq(len(dialog_state["messages"]), 1, "包装格式导入弹出一次确认")
+        final_store = get_store(page)
+        T.eq(final_store["stats"]["total"], 123, "包装格式导入写入 data 中的累计答题")
+        T.eq(final_store["goal"]["dailyTarget"], 25, "包装格式导入写入 data 中的每日目标")
+        T.check("format" not in final_store, "包装格式元数据不会写入本地学习数据")
+        T.eq(page.locator(".stat-card", has_text="累计答题").locator("strong").inner_text(), "123", "包装格式导入后界面统计刷新")
+        cloud_final = json.loads(page.evaluate("localStorage.getItem('kanacho:cloud:v1')"))
+        T.eq(cloud_final["token"], "SECRET_CLOUD_TOKEN_ABC123", "包装格式导入后云端登录令牌保持不变")
+        tutor_final = json.loads(page.evaluate("localStorage.getItem('kanacho:tutor:v1')"))
+        T.eq(tutor_final["settings"]["apiKey"], "SECRET_TUTOR_KEY_XYZ789", "包装格式导入后助教 API Key 保持不变")
+        T.eq(tutor_final["live"]["apiKey"], "SECRET_LIVE_KEY_QWE456", "包装格式导入后 Live API Key 保持不变")
+        T.eq(len(api_calls), api_before, "导出与导入全程不发起额外云端接口请求")
+        assert_clean(monitor, "学习数据导出导入")
+    finally:
+        context.close()
 
 
 # ---------------------------------------------------------------------------
@@ -8555,6 +10581,9 @@ def main():
                 ("主题切换与暗色模式", test_theme),
                 ("云端账号管理、同步冲突与注销", test_cloud_management),
                 ("移动端云端界面", test_cloud_mobile),
+                ("好友、班级与社交排行榜（模拟 API）", test_cloud_social),
+                ("在线课时与管理员课程管理（模拟 API）", test_course_online_admin),
+                ("学习数据导出与导入", test_backup_export_import),
                 ("课程与课时", test_course),
                 ("移动端响应式", test_mobile),
                 ("课程移动端响应式", test_course_mobile),

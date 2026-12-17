@@ -7549,6 +7549,733 @@ html.is-tutor-picking body {
   }
 }
 
+/* ---------------- v1.5.0: friends, classes, backup, course admin ---------------- */
+
+.cloud-field textarea,
+.cloud-field select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.cloud-field textarea {
+  min-height: 64px;
+  line-height: 1.65;
+  resize: vertical;
+}
+
+.cloud-field select:focus,
+.cloud-field textarea:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.leaderboard-switch {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.leaderboard-class-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 12px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+
+.leaderboard-class-bar label {
+  font-weight: 600;
+}
+
+.leaderboard-class-bar select {
+  flex: 1 1 150px;
+  min-width: 0;
+  max-width: 280px;
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.leaderboard-class-bar select:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.course-source-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  color: var(--ink-3);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+
+.course-source-badge[data-course-source="online"] {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+
+.social-panel .panel-head,
+.class-panel .panel-head,
+.backup-panel .panel-head {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.social-count {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.social-message {
+  margin-top: 10px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.social-message:empty {
+  display: none;
+}
+
+.social-message.is-ok {
+  color: var(--green-dark);
+}
+
+.social-message.is-error {
+  color: var(--red-dark);
+}
+
+.friend-search-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.social-search-field {
+  flex: 1 1 190px;
+}
+
+.friend-search-form .btn {
+  flex-shrink: 0;
+}
+
+.friend-search-results-wrap {
+  min-width: 0;
+}
+
+.friend-search-results-wrap:empty {
+  display: none;
+}
+
+.social-empty {
+  padding: 14px 8px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.social-empty.is-error {
+  color: var(--red-dark);
+}
+
+.friend-search-list,
+.friend-request-list,
+.friend-list,
+.class-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.social-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.social-block {
+  min-width: 0;
+}
+
+.social-block h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 2px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.social-block h3 span {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  color: var(--ink-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.friend-search-item,
+.friend-request-item,
+.friend-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.friend-search-name,
+.friend-name,
+.friend-request-user {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 110px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.friend-name small,
+.friend-request-user small {
+  color: var(--ink-3);
+  font-size: 10px;
+}
+
+.friend-search-actions,
+.friend-request-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.social-rel {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  color: var(--ink-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.social-rel.is-friend {
+  background: var(--green-soft);
+  color: var(--green-dark);
+}
+
+.class-forms {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin-top: 14px;
+}
+
+.class-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.class-form .cloud-field {
+  flex: 1 1 160px;
+}
+
+.class-form .btn {
+  flex-shrink: 0;
+}
+
+.class-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.class-item.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.class-item-main {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.class-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.class-item-title strong {
+  overflow-wrap: anywhere;
+}
+
+.class-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.class-members {
+  color: var(--ink-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.class-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 12px;
+  margin-top: 4px;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.class-invite-code {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--paper-2);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  overflow-wrap: anywhere;
+}
+
+.class-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.admin-panel {
+  margin-bottom: 24px;
+  padding: 23px 26px;
+}
+
+.admin-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.admin-message {
+  min-height: 18px;
+  margin-top: 8px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.admin-message.is-ok {
+  color: var(--green-dark);
+}
+
+.admin-message.is-error {
+  color: var(--red-dark);
+}
+
+.admin-section {
+  margin-top: 18px;
+}
+
+.admin-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.admin-section-head strong {
+  font-size: 13px;
+}
+
+.admin-section-head span {
+  color: var(--ink-3);
+  font-size: 10.5px;
+}
+
+.admin-lesson-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 9px 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.admin-lesson-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.admin-lesson-item.admin-lesson-static {
+  border-style: dashed;
+}
+
+.admin-lesson-main {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.admin-lesson-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.admin-lesson-title strong {
+  overflow-wrap: anywhere;
+}
+
+.admin-lesson-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 10px;
+  margin-top: 4px;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.admin-lesson-summary {
+  margin-top: 5px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.admin-lesson-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.admin-readonly-note {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.admin-form {
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.admin-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.admin-field {
+  min-width: 0;
+}
+
+.admin-field-wide {
+  grid-column: 1 / -1;
+  margin-top: 10px;
+}
+
+.admin-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: end;
+  min-width: 0;
+  padding: 8px 0;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.admin-check input {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
+
+.admin-blocks-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.admin-blocks-head strong {
+  font-size: 13px;
+}
+
+.admin-blocks-head span {
+  color: var(--ink-3);
+  font-size: 10.5px;
+}
+
+.admin-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+  min-width: 0;
+}
+
+.admin-block {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.admin-block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.admin-block-head > strong {
+  margin-right: auto;
+  font-size: 12px;
+}
+
+.admin-block-type {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink-3);
+  font-size: 10.5px;
+}
+
+.admin-block-type select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+
+.admin-subitem {
+  min-width: 0;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.admin-subitem-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+
+.admin-subitem-head strong {
+  font-size: 11.5px;
+}
+
+.admin-block-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.admin-block-add > span {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.admin-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 720px) {
+  .social-columns,
+  .class-forms,
+  .admin-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-panel {
+    padding: 18px 16px;
+  }
+
+  .admin-lesson-actions,
+  .class-item-actions {
+    justify-content: flex-start;
+  }
+
+  .admin-readonly-note {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 430px) {
+  .leaderboard-switch button {
+    padding: 6px 9px;
+    font-size: 11px;
+  }
+
+  .leaderboard-class-bar select {
+    max-width: none;
+    flex-basis: 100%;
+  }
+
+  .friend-search-form .btn,
+  .class-form .btn,
+  .backup-actions .btn,
+  .admin-form-actions .btn {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .admin-block {
+    padding: 10px;
+  }
+
+  .admin-subitem {
+    padding: 8px;
+  }
+
+  .class-item-actions,
+  .admin-lesson-actions {
+    width: 100%;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

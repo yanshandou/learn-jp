@@ -40,6 +40,18 @@ def _env_float(name: str, default: float, minimum: float = 0.1) -> float:
     return value if value >= minimum else default
 
 
+def _env_list(name: str, default: str = "") -> Tuple[str, ...]:
+    raw = os.environ.get(name, default)
+    if raw is None or not raw.strip():
+        return ()
+    seen = []
+    for item in raw.split(","):
+        value = item.strip()
+        if value and value not in seen:
+            seen.append(value)
+    return tuple(seen)
+
+
 def _env_origins(name: str, default: str = "*") -> Tuple[str, ...]:
     raw = os.environ.get(name, default)
     if raw is None or not raw.strip():
@@ -66,6 +78,7 @@ class Settings:
     ai_base_url: str = "https://api.openai.com/v1"
     ai_api_key: str = ""
     ai_timeout: float = 45.0
+    admin_usernames: Tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -90,4 +103,5 @@ class Settings:
             or "https://api.openai.com/v1",
             ai_api_key=_env_str("AI_API_KEY", ""),
             ai_timeout=_env_float("AI_TIMEOUT", 45.0, 0.1),
+            admin_usernames=_env_list("ADMIN_USERNAMES", ""),
         )

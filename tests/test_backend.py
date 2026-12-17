@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""かな帖 v1.4.0 后端 API 测试（FastAPI TestClient + 真实 MariaDB/MySQL）。
+"""かな帖 v1.5.0 后端 API 测试（FastAPI TestClient + 真实 MariaDB/MySQL）。
 
 默认使用独立的测试数据库（kanacho_test），不会改动正式库数据。
 数据库连接沿用环境变量 / .env：
@@ -108,7 +108,16 @@ def clean_db(settings):
     try:
         with conn.cursor() as cur:
             cur.execute("SET FOREIGN_KEY_CHECKS = 0")
-            for table in ("practice_records", "sync_data", "sessions", "users"):
+            for table in (
+                "class_members",
+                "classes",
+                "friendships",
+                "lessons",
+                "practice_records",
+                "sync_data",
+                "sessions",
+                "users",
+            ):
                 cur.execute("TRUNCATE TABLE `%s`" % table)
             cur.execute("SET FOREIGN_KEY_CHECKS = 1")
         conn.commit()
@@ -169,6 +178,10 @@ def test_schema_and_static(client, settings):
             cur.execute("ALTER TABLE sync_data DROP COLUMN version")
             cur.execute("SHOW COLUMNS FROM sync_data LIKE 'version'")
             dropped = cur.fetchone() is None
+            cur.execute("ALTER TABLE users DROP COLUMN is_admin")
+            cur.execute("SHOW COLUMNS FROM users LIKE 'is_admin'")
+            dropped_admin = cur.fetchone() is None
+            cur.execute("DROP TABLE IF EXISTS lessons")
             cur.execute(
                 "INSERT INTO users (username, password_hash) VALUES (%s, %s)",
                 ("迁移测试", "legacy-hash"),
@@ -183,13 +196,21 @@ def test_schema_and_static(client, settings):
     finally:
         conn.close()
     T.check(has_col and dropped, "模拟旧版 sync_data 表缺少 version 列")
+    T.check(dropped_admin, "模拟旧版 users 表缺少 is_admin 列")
     init_database(settings)
     conn = db_connect(settings)
     try:
         with conn.cursor() as cur:
             cur.execute("SHOW COLUMNS FROM sync_data LIKE 'version'")
             version_col = cur.fetchone()
-            cur.execute("SELECT version, payload FROM sync_data WHERE user_id = %s", (mig_user_id,))
+            cur.execute("SHOW COLUMNS FROM users LIKE 'is_admin'")
+            admin_col = cur.fetchone()
+            cur.execute("SHOW TABLES LIKE 'lessons'")
+            lessons_table = cur.fetchone()
+            cur.execute(
+                "SELECT sync_data.version, sync_data.payload, users.is_admin FROM sync_data JOIN users ON users.id = sync_data.user_id WHERE sync_data.user_id = %s",
+                (mig_user_id,),
+            )
             mig_row = cur.fetchone()
     finally:
         conn.close()
@@ -204,9 +225,15 @@ def test_schema_and_static(client, settings):
         mig_row is not None and int(mig_row["version"]) == 1 and mig_row["payload"] == '{"migrate":true}',
         "旧同步记录保留并回填 version=1",
     )
+    T.check(
+        admin_col is not None and "tinyint" in str(admin_col.get("Type", "")).lower(),
+        "init_database 自动为旧表补齐 is_admin 列",
+    )
+    T.eq(str(admin_col.get("Default")) if admin_col else "", "0", "is_admin 列默认值为 0")
+    T.check(lessons_table is not None, "init_database 自动创建在线课时表")
     clean_db(settings)
     statements = schema_statements()
-    T.check(len(statements) >= 4, "schema.sql 拆分出建表语句")
+    T.check(len(statements) == 8, "schema.sql 拆分出 8 条建表语句")
     schema_text = (ROOT / "backend" / "schema.sql").read_text(encoding="utf-8")
     T.check("utf8mb4" in schema_text and "utf8mb4_unicode_ci" in schema_text, "schema.sql 使用 utf8mb4")
     T.check("ENGINE=InnoDB" in schema_text, "schema.sql 使用 InnoDB")
@@ -237,16 +264,61 @@ def test_schema_and_static(client, settings):
                 (settings.db_name,),
             )
             ascii_cols = int(cur.fetchone()["n"])
+            cur.execute(
+                "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = %s AND TABLE_NAME IN "
+                "('friendships','classes','class_members','lessons')",
+                (settings.db_name,),
+            )
+            new_columns = {}
+            for item in cur.fetchall():
+                new_columns.setdefault(item["TABLE_NAME"], set()).add(item["COLUMN_NAME"])
     finally:
         conn.close()
-    T.eq(tables, ["practice_records", "sessions", "sync_data", "users"], "初始化后存在 4 张表")
+    T.eq(
+        tables,
+        [
+            "class_members",
+            "classes",
+            "friendships",
+            "lessons",
+            "practice_records",
+            "sessions",
+            "sync_data",
+            "users",
+        ],
+        "初始化后存在 8 张表",
+    )
     T.check(all(str(c).startswith("utf8mb4") for c in collations.values()), "所有表默认排序规则为 utf8mb4")
     T.check(non_utf8 == 0, "除显式 ASCII 编码列外所有文本列均为 utf8mb4")
     T.check(ascii_cols >= 2, "token_hash/mode 使用 ASCII 定长列提升索引效率")
+    T.check(
+        {"requester_id", "addressee_id", "status", "created_at", "accepted_at"}
+        <= new_columns.get("friendships", set()),
+        "friendships 表包含申请人、接收人、状态与时间字段",
+    )
+    T.check(
+        {"id", "name", "invite_code", "owner_id", "created_at"}
+        <= new_columns.get("classes", set()),
+        "classes 表包含名称、唯一邀请码、创建者与时间字段",
+    )
+    T.check(
+        {"class_id", "user_id", "joined_at"} <= new_columns.get("class_members", set()),
+        "class_members 表包含班级、成员与加入时间字段",
+    )
+    T.check(
+        {"id", "sort_order", "title", "lesson_date", "tags", "summary", "blocks", "published", "created_at", "updated_at"}
+        <= new_columns.get("lessons", set()),
+        "lessons 表包含课时内容、发布状态与时间戳字段",
+    )
 
     res = client.get("/api/health")
     T.eq(res.status_code, 200, "健康检查返回 200")
-    T.eq(res.json(), {"ok": True, "version": "1.4.0", "database": "ok"}, "健康检查 JSON 正确")
+    T.eq(
+        res.json(),
+        {"ok": True, "version": "1.5.0", "database": "ok"},
+        "健康检查 JSON 包含版本与数据库状态",
+    )
     T.eq(res.headers.get("cache-control"), "no-store", "API 响应禁止缓存")
     T.eq(res.headers.get("x-content-type-options"), "nosniff", "API 响应带 nosniff")
 
@@ -255,6 +327,7 @@ def test_schema_and_static(client, settings):
     T.check("text/html" in res.headers.get("content-type", ""), "首页 Content-Type 为 HTML")
     html = res.text
     T.check("かな帖" in html and "js/app.js" in html and "js/tutor.js" in html and "js/content.js" in html, "首页包含完整前端脚本引用")
+    T.check("window.KANACHO_BACKEND = true" in html, "后端托管首页注入后端可用标记")
     T.eq(res.headers.get("cache-control"), "no-cache", "首页缓存策略为 no-cache")
     T.eq(client.get("/index.html").status_code, 200, "/index.html 返回 200")
     T.eq(client.get("/favicon.svg").status_code, 200, "/favicon.svg 返回 200")
@@ -941,6 +1014,540 @@ def test_scores_and_leaderboard(client, settings, token):
     T.eq(res.status_code, 201, "限频时间窗口过后可继续提交")
 
 
+def _sample_lesson_payload(**overrides):
+    payload = {
+        "order": 2,
+        "title": "第 2 课：在线课时测试",
+        "date": "2026-12-17",
+        "tags": ["在线", "测试"],
+        "summary": "用于验证在线课时增删改查与静态课时合并。",
+        "published": False,
+        "blocks": [
+            {"id": "text-1", "type": "text", "title": "讲解", "paragraphs": ["第一段讲解。", "第二段讲解。"]},
+            {
+                "id": "examples-1",
+                "type": "examples",
+                "title": "例句",
+                "items": [
+                    {
+                        "ja": "こんにちは。",
+                        "kana": "こんにちは。",
+                        "romaji": "konnichiwa",
+                        "zh": "你好。",
+                        "note": "常用问候",
+                    }
+                ],
+            },
+            {
+                "id": "vocab-1",
+                "type": "vocab",
+                "title": "词汇",
+                "items": [{"word": "猫", "kana": "ねこ", "romaji": "neko", "meaning": "猫"}],
+            },
+            {
+                "id": "pitfalls-1",
+                "type": "pitfalls",
+                "title": "易错点",
+                "items": [{"title": "长音", "text": "注意长音要拖长一拍。"}],
+            },
+            {
+                "id": "quiz-1",
+                "type": "quiz",
+                "title": "小测",
+                "questions": [
+                    {
+                        "id": "q1",
+                        "prompt": "「猫」怎么读？",
+                        "options": ["ねこ", "いぬ", "とり"],
+                        "answer": 0,
+                        "explanation": "猫读作ねこ。",
+                    },
+                    {
+                        "id": "q2",
+                        "prompt": "「こんにちは」是什么意思？",
+                        "options": ["早上好", "你好", "晚安"],
+                        "answer": 1,
+                        "explanation": "こんにちは表示你好。",
+                    },
+                    {
+                        "id": "q3",
+                        "prompt": "「ねこ」的罗马音是？",
+                        "options": ["neko", "niko", "naku"],
+                        "answer": 0,
+                        "explanation": "ねこ的罗马音是 neko。",
+                    },
+                ],
+            },
+        ],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_admin_lessons(client, settings):
+    print("\n== 在线课时与管理员权限 ==")
+    clean_db(settings)
+    admin_settings = replace(settings, admin_usernames=("lessonadmin",))
+    admin_client = TestClient(create_app(admin_settings), raise_server_exceptions=False)
+
+    res = admin_client.post("/api/auth/register", json={"username": "lessonadmin", "password": "secret123"})
+    T.eq(res.status_code, 201, "注册管理员配置中的用户")
+    admin_token = res.json()["token"]
+    T.eq(res.json()["user"].get("isAdmin"), True, "注册时按 ADMIN_USERNAMES 标记 isAdmin")
+    admin_id = res.json()["user"]["id"]
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT is_admin FROM users WHERE id = %s", (admin_id,))
+            T.eq(int(cur.fetchone()["is_admin"]), 1, "管理员标记写入 users.is_admin")
+    finally:
+        conn.close()
+
+    res = client.post("/api/auth/register", json={"username": "normaluser", "password": "secret123"})
+    T.eq(res.status_code, 201, "注册普通用户")
+    normal_token = res.json()["token"]
+    T.eq(res.json()["user"].get("isAdmin"), False, "普通用户 isAdmin 为 false")
+    res = client.post("/api/auth/login", json={"username": "lessonadmin", "password": "secret123"})
+    T.eq(res.status_code, 200, "管理员登录成功")
+    T.eq(res.json()["user"].get("isAdmin"), True, "管理员登录响应保留 isAdmin")
+    admin_login_token = res.json()["token"]
+    res = client.get("/api/auth/me", headers=bearer(admin_login_token))
+    T.eq(res.status_code, 200, "管理员获取当前用户")
+    T.eq(res.json()["user"].get("isAdmin"), True, "/api/auth/me 返回 isAdmin")
+
+    res = client.get("/api/lessons")
+    T.eq(res.status_code, 200, "公开课时接口无需登录")
+    public = res.json()
+    T.check(public.get("course", {}).get("title") == "かな帖日语入门课", "公开课时包含静态课程元信息")
+    T.eq(public.get("sources"), {"static": 1, "online": 0}, "初始公开课时仅含 1 节静态课时")
+    T.eq(public.get("count"), 1, "初始公开课时数量为 1")
+    static_lesson = public["lessons"][0]
+    T.eq(static_lesson.get("source"), "static", "静态课时带 source=static")
+    T.eq(static_lesson.get("id"), "001-a-row-greetings", "公开课时保留静态课时 id")
+    T.check(isinstance(static_lesson.get("blocks"), list) and len(static_lesson["blocks"]) >= 5, "静态课时内容块完整")
+
+    res = client.get("/api/admin/lessons")
+    check_error(res, 401, "unauthorized", "未登录访问管理员课时列表")
+    res = client.get("/api/admin/lessons", headers=bearer(normal_token))
+    check_error(res, 403, "admin_required", "普通用户访问管理员课时列表")
+    res = client.post("/api/admin/lessons", headers=bearer(normal_token), json=_sample_lesson_payload())
+    check_error(res, 403, "admin_required", "普通用户新增课时被拒绝")
+    res = client.put("/api/admin/lessons/abc", headers=bearer(normal_token), json=_sample_lesson_payload())
+    check_error(res, 403, "admin_required", "普通用户修改课时被拒绝")
+    res = client.delete("/api/admin/lessons/abc", headers=bearer(normal_token))
+    check_error(res, 403, "admin_required", "普通用户删除课时被拒绝")
+    res = client.get("/api/admin/lessons")
+    check_error(res, 401, "unauthorized", "未登录访问管理接口始终为 401")
+
+    res = client.get("/api/admin/lessons", headers=bearer(admin_login_token))
+    T.eq(res.status_code, 200, "管理员可读取在线课时列表")
+    admin_list = res.json()
+    T.eq(admin_list.get("items"), [], "初始在线课时列表为空")
+    T.eq(admin_list.get("count"), 0, "初始在线课时计数为 0")
+    T.check(any(item.get("id") == "001-a-row-greetings" for item in admin_list.get("static", [])), "管理列表附带静态课时索引")
+
+    invalid_cases = [
+        (_sample_lesson_payload(title=""), "缺少标题"),
+        (_sample_lesson_payload(date="2026/12/17"), "日期格式错误"),
+        (_sample_lesson_payload(tags=[]), "标签为空"),
+        (_sample_lesson_payload(blocks=[]), "内容块为空"),
+        (_sample_lesson_payload(blocks=[{"id": "b1", "type": "unknown", "title": "x"}]), "未知内容块类型"),
+        (
+            _sample_lesson_payload(
+                blocks=[{"id": "b1", "type": "text", "title": "讲解", "paragraphs": [""]}]
+            ),
+            "讲解段落为空",
+        ),
+        (
+            _sample_lesson_payload(
+                blocks=[
+                    {
+                        "id": "quiz-1",
+                        "type": "quiz",
+                        "title": "小测",
+                        "questions": [
+                            {"id": "q1", "prompt": "a", "options": ["x", "y"], "answer": 0, "explanation": "e"}
+                        ],
+                    }
+                ]
+            ),
+            "小测少于 3 题",
+        ),
+        (
+            _sample_lesson_payload(
+                blocks=[
+                    {
+                        "id": "quiz-1",
+                        "type": "quiz",
+                        "title": "小测",
+                        "questions": [
+                            {"id": "q1", "prompt": "a", "options": ["x", "y"], "answer": 0, "explanation": "e"},
+                            {"id": "q1", "prompt": "b", "options": ["x", "y"], "answer": 1, "explanation": "e"},
+                            {"id": "q3", "prompt": "c", "options": ["x", "y"], "answer": 0, "explanation": "e"},
+                        ],
+                    }
+                ]
+            ),
+            "小测题 id 重复",
+        ),
+        (
+            _sample_lesson_payload(
+                blocks=[
+                    {"id": "dup", "type": "text", "title": "讲解", "paragraphs": ["x"]},
+                    {"id": "dup", "type": "text", "title": "讲解 2", "paragraphs": ["y"]},
+                ]
+            ),
+            "内容块 id 重复",
+        ),
+        (_sample_lesson_payload(published="yes"), "published 非布尔值"),
+        (_sample_lesson_payload(order=0), "order 非正数"),
+        (_sample_lesson_payload(id="Bad ID"), "显式 id 非法"),
+    ]
+    for payload, label in invalid_cases:
+        res = client.post("/api/admin/lessons", headers=bearer(admin_login_token), json=payload)
+        message = check_error(res, 400, "invalid_lesson", "课时校验：" + label)
+        T.check(has_cjk(message), "课时校验中文提示：" + label)
+
+    payload = _sample_lesson_payload()
+    res = client.post("/api/admin/lessons", headers=bearer(admin_login_token), json=payload)
+    T.eq(res.status_code, 201, "管理员新增草稿课时成功")
+    created = res.json()["lesson"]
+    lesson_id = created["id"]
+    T.check(lesson_id.startswith("lesson-") and len(lesson_id) > 8, "未提供 id 时自动生成合法课时 id")
+    T.eq(created["source"], "online", "新增课时 source=online")
+    T.eq(created["published"], False, "新增课时默认/指定为草稿")
+    T.eq(created["order"], 2, "新增课时序号正确")
+    T.eq([b["type"] for b in created["blocks"]], ["text", "examples", "vocab", "pitfalls", "quiz"], "五种内容块均保留")
+    T.check(created.get("createdAt") and created.get("updatedAt"), "新增课时返回创建与更新时间")
+
+    res = client.post(
+        "/api/admin/lessons",
+        headers=bearer(admin_login_token),
+        json=_sample_lesson_payload(id=lesson_id),
+    )
+    check_error(res, 409, "lesson_exists", "重复课时 id 被拒绝")
+    res = client.post(
+        "/api/admin/lessons",
+        headers=bearer(admin_login_token),
+        json=_sample_lesson_payload(id="001-a-row-greetings"),
+    )
+    check_error(res, 409, "lesson_exists", "与静态课时 id 冲突被拒绝")
+
+    res = client.get("/api/lessons")
+    T.eq(res.json()["sources"], {"static": 1, "online": 0}, "草稿课时不出现在公开列表")
+    T.eq(res.json()["count"], 1, "草稿不增加公开课时数量")
+
+    res = client.get("/api/admin/lessons", headers=bearer(admin_login_token))
+    T.eq(res.json()["count"], 1, "管理员列表包含草稿课时")
+    T.eq(res.json()["items"][0]["id"], lesson_id, "管理员列表返回草稿 id")
+
+    update_payload = _sample_lesson_payload(
+        id=lesson_id,
+        published=True,
+        title="第 2 课：已发布在线课时",
+        order=2,
+    )
+    res = client.put(
+        "/api/admin/lessons/%s" % lesson_id,
+        headers=bearer(admin_login_token),
+        json=update_payload,
+    )
+    T.eq(res.status_code, 200, "管理员编辑并发布课时成功")
+    updated = res.json()["lesson"]
+    T.eq(updated["title"], "第 2 课：已发布在线课时", "更新后的标题生效")
+    T.eq(updated["published"], True, "更新后课时为已发布状态")
+    T.check(updated["updatedAt"], "更新后返回 updatedAt")
+
+    res = client.get("/api/lessons")
+    merged = res.json()
+    T.eq(merged["count"], 2, "合并公开列表包含静态与在线课时")
+    T.eq(merged["sources"], {"static": 1, "online": 1}, "合并来源计数正确")
+    T.eq([item["order"] for item in merged["lessons"]], [1, 2], "合并课时按序号排序")
+    T.eq([item["source"] for item in merged["lessons"]], ["static", "online"], "合并课时逐项带来源")
+    T.eq(merged["lessons"][1]["title"], "第 2 课：已发布在线课时", "公开列表显示在线课时更新内容")
+    T.eq(merged["lessons"][1]["blocks"][4]["questions"][1]["answer"], 1, "小测答案索引正确保存")
+
+    res = client.put(
+        "/api/admin/lessons/missing-lesson",
+        headers=bearer(admin_login_token),
+        json=_sample_lesson_payload(id="missing-lesson"),
+    )
+    check_error(res, 404, "lesson_not_found", "编辑不存在的课时返回 404")
+    res = client.put(
+        "/api/admin/lessons/%s" % lesson_id,
+        headers=bearer(admin_login_token),
+        json=_sample_lesson_payload(id="other-id", published=True),
+    )
+    check_error(res, 400, "invalid_lesson", "请求体 id 与路径不一致被拒绝")
+
+    res = client.delete("/api/admin/lessons/%s" % lesson_id, headers=bearer(normal_token))
+    check_error(res, 403, "admin_required", "普通用户删除在线课时被拒绝")
+    res = client.delete("/api/admin/lessons/%s" % lesson_id, headers=bearer(admin_login_token))
+    T.eq(res.status_code, 200, "管理员删除在线课时成功")
+    T.eq(res.json(), {"ok": True}, "删除课时响应正确")
+    res = client.delete("/api/admin/lessons/%s" % lesson_id, headers=bearer(admin_login_token))
+    check_error(res, 404, "lesson_not_found", "重复删除不存在的课时返回 404")
+    res = client.get("/api/lessons")
+    T.eq(res.json()["count"], 1, "删除在线课时后公开列表恢复静态课时")
+    T.eq(res.json()["sources"], {"static": 1, "online": 0}, "删除后在线来源计数为 0")
+
+
+def test_friends_classes(client, settings):
+    print("\n== 好友、班级与好友/班级排行榜 ==")
+    clean_db(settings)
+    client.app.state.score_rate_events.clear()
+
+    def make_user(username):
+        res = client.post("/api/auth/register", json={"username": username, "password": "secret123"})
+        assert res.status_code == 201, (username, res.status_code, res.text)
+        data = res.json()
+        return data["user"]["id"], data["token"]
+
+    alice_id, alice_token = make_user("class_alice")
+    bob_id, bob_token = make_user("class_bob")
+    carol_id, carol_token = make_user("class_carol")
+
+    res = client.get("/api/users/search", params={"q": "class"})
+    check_error(res, 401, "unauthorized", "未登录搜索用户")
+    res = client.get("/api/users/search", params={"q": "class"}, headers=bearer(alice_token))
+    T.eq(res.status_code, 200, "登录后可搜索用户")
+    items = res.json()["items"]
+    T.eq({item["username"] for item in items}, {"class_bob", "class_carol"}, "搜索排除自己并返回匹配用户")
+    T.check(all(item["relation"] == "none" for item in items), "初始搜索关系为 none")
+    res = client.get("/api/users/search", params={"q": "class_alice"}, headers=bearer(alice_token))
+    T.eq(res.json()["count"], 0, "搜索不返回当前用户自己")
+    res = client.get("/api/users/search", params={"q": "%"}, headers=bearer(alice_token))
+    T.eq(res.json()["count"], 0, "搜索关键词中的通配符按字面处理")
+    res = client.get("/api/users/search", params={"q": ""}, headers=bearer(alice_token))
+    T.eq(res.json()["count"], 0, "空关键词返回空结果")
+    res = client.get("/api/users/search", params={"q": "x" * 40}, headers=bearer(alice_token))
+    check_error(res, 400, "invalid_query", "超长搜索关键词被拒绝")
+
+    res = client.post("/api/friends/requests", json={"username": "class_bob"})
+    check_error(res, 401, "unauthorized", "未登录发送好友申请")
+    res = client.post("/api/friends/requests", headers=bearer(alice_token), json={"username": ""})
+    check_error(res, 400, "invalid_input", "好友申请缺少用户名")
+    res = client.post("/api/friends/requests", headers=bearer(alice_token), json={"username": "class_alice"})
+    check_error(res, 400, "self_friend", "不能添加自己为好友")
+    res = client.post("/api/friends/requests", headers=bearer(alice_token), json={"username": "ghost_user"})
+    check_error(res, 404, "user_not_found", "向不存在用户发送好友申请")
+
+    res = client.post("/api/friends/requests", headers=bearer(alice_token), json={"username": "class_bob"})
+    T.eq(res.status_code, 201, "发送好友申请成功")
+    request_data = res.json()
+    request_id = request_data["request"]["id"]
+    T.eq(request_data["request"]["status"], "pending", "好友申请状态为 pending")
+    T.eq(request_data["request"]["to"]["username"], "class_bob", "好友申请返回目标用户名")
+    res = client.post("/api/friends/requests", headers=bearer(alice_token), json={"username": "class_bob"})
+    check_error(res, 409, "request_pending", "重复发送好友申请被拒绝")
+    res = client.post("/api/friends/requests", headers=bearer(bob_token), json={"username": "class_alice"})
+    check_error(res, 409, "incoming_pending", "对方已申请时反向申请被提示")
+
+    res = client.get("/api/users/search", params={"q": "class_alice"}, headers=bearer(bob_token))
+    T.eq(res.json()["items"][0]["relation"], "pending_in", "收到申请方搜索显示 pending_in")
+    res = client.get("/api/users/search", params={"q": "class_bob"}, headers=bearer(alice_token))
+    T.eq(res.json()["items"][0]["relation"], "pending_out", "发出申请方搜索显示 pending_out")
+
+    res = client.get("/api/friends/requests", headers=bearer(bob_token))
+    T.eq(res.json()["count"], 1, "收到 1 条好友申请")
+    received = res.json()["requests"][0]
+    T.eq(received["id"], request_id, "好友申请列表返回申请 id")
+    T.eq(received["from"]["username"], "class_alice", "好友申请列表返回申请人")
+    res = client.get("/api/friends/requests", headers=bearer(alice_token))
+    T.eq(res.json()["count"], 0, "发出申请方没有收到的申请")
+
+    res = client.post("/api/friends/requests/%s/accept" % request_id, headers=bearer(carol_token))
+    check_error(res, 403, "forbidden", "不能处理别人的好友申请")
+    res = client.post("/api/friends/requests/999999/accept", headers=bearer(bob_token))
+    check_error(res, 404, "request_not_found", "同意不存在的申请")
+    res = client.post("/api/friends/requests/%s/accept" % request_id, headers=bearer(bob_token))
+    T.eq(res.status_code, 200, "同意好友申请成功")
+    accepted = res.json()
+    T.eq(accepted["request"]["status"], "accepted", "同意后状态为 accepted")
+    T.eq(accepted["friend"]["username"], "class_alice", "同意后返回好友用户名")
+    res = client.post("/api/friends/requests/%s/accept" % request_id, headers=bearer(bob_token))
+    check_error(res, 409, "request_processed", "重复处理好友申请被拒绝")
+    res = client.post("/api/friends/requests/%s/reject" % request_id, headers=bearer(bob_token))
+    check_error(res, 409, "request_processed", "已同意申请不可再拒绝")
+    res = client.get("/api/friends/requests", headers=bearer(bob_token))
+    T.eq(res.json()["count"], 0, "处理后收到的申请列表清空")
+
+    res = client.get("/api/friends", headers=bearer(alice_token))
+    T.eq(res.json()["count"], 1, "alice 好友列表有 1 人")
+    T.eq(res.json()["friends"][0]["username"], "class_bob", "alice 好友列表返回 bob")
+    T.check(res.json()["friends"][0].get("since"), "好友列表返回成为好友时间")
+    res = client.get("/api/friends", headers=bearer(bob_token))
+    T.eq(res.json()["friends"][0]["username"], "class_alice", "bob 好友列表返回 alice")
+    res = client.get("/api/users/search", params={"q": "class_bob"}, headers=bearer(alice_token))
+    T.eq(res.json()["items"][0]["relation"], "friend", "好友搜索关系为 friend")
+    res = client.post("/api/friends/requests", headers=bearer(alice_token), json={"username": "class_bob"})
+    check_error(res, 409, "already_friends", "已是好友时重复申请被拒绝")
+
+    res = client.post("/api/friends/requests", headers=bearer(carol_token), json={"username": "class_alice"})
+    T.eq(res.status_code, 201, "carol 向 alice 发送好友申请")
+    reject_id = res.json()["request"]["id"]
+    res = client.post("/api/friends/requests/%s/reject" % reject_id, headers=bearer(alice_token))
+    T.eq(res.status_code, 200, "拒绝好友申请成功")
+    T.eq(res.json(), {"ok": True}, "拒绝好友申请响应正确")
+    res = client.get("/api/friends/requests", headers=bearer(alice_token))
+    T.eq(res.json()["count"], 0, "拒绝后申请列表清空")
+    res = client.post("/api/friends/requests", headers=bearer(carol_token), json={"username": "class_alice"})
+    T.eq(res.status_code, 201, "被拒绝后可以重新发送好友申请")
+
+    for token, time_ms in ((alice_token, 3000), (bob_token, 2000), (carol_token, 1000)):
+        res = client.post(
+            "/api/scores",
+            headers=bearer(token),
+            json={"mode": "kana2romaji", "timeMs": time_ms, "accuracy": 95, "detail": "social"},
+        )
+        T.eq(res.status_code, 201, "好友/班级测试提交成绩")
+
+    res = client.get("/api/leaderboard", params={"scope": "friends"})
+    check_error(res, 401, "unauthorized", "未登录查看好友榜被拒绝")
+    res = client.get("/api/leaderboard", params={"scope": "bad", "mode": "all"})
+    check_error(res, 400, "invalid_scope", "非法排行榜范围被拒绝")
+    res = client.get("/api/leaderboard", params={"scope": "friends", "mode": "all"}, headers=bearer(alice_token))
+    T.eq(res.status_code, 200, "登录后可查看好友榜")
+    friends_board = res.json()
+    T.eq(friends_board["scope"], "friends", "好友榜返回 scope=friends")
+    T.eq([item["username"] for item in friends_board["items"]], ["class_bob", "class_alice"], "好友榜包含自己与好友，取最好成绩排序")
+    T.check(all(item["username"] != "class_carol" for item in friends_board["items"]), "好友榜不包含非好友")
+    res = client.get(
+        "/api/leaderboard",
+        params={"scope": "friends", "mode": "kana2romaji"},
+        headers=bearer(alice_token),
+    )
+    T.eq(res.json()["mode"], "kana2romaji", "好友榜支持模式筛选")
+    T.eq(res.json()["count"], 2, "好友榜按模式筛选数量正确")
+    res = client.get("/api/leaderboard", params={"scope": "friends", "mode": "all"}, headers=bearer(carol_token))
+    T.eq([item["username"] for item in res.json()["items"]], ["class_carol"], "无已接受好友时好友榜只含自己")
+
+    res = client.delete("/api/friends/%s" % bob_id)
+    check_error(res, 401, "unauthorized", "未登录删除好友被拒绝")
+    res = client.delete("/api/friends/%s" % carol_id, headers=bearer(alice_token))
+    check_error(res, 404, "friend_not_found", "删除非好友返回 404")
+    res = client.delete("/api/friends/%s" % bob_id, headers=bearer(alice_token))
+    T.eq(res.status_code, 200, "删除好友成功")
+    T.eq(res.json(), {"ok": True}, "删除好友响应正确")
+    res = client.delete("/api/friends/%s" % bob_id, headers=bearer(alice_token))
+    check_error(res, 404, "friend_not_found", "重复删除好友返回 404")
+    T.eq(client.get("/api/friends", headers=bearer(alice_token)).json()["count"], 0, "删除后 alice 好友列表为空")
+    T.eq(client.get("/api/friends", headers=bearer(bob_token)).json()["count"], 0, "删除后 bob 好友列表为空")
+    res = client.get("/api/leaderboard", params={"scope": "friends", "mode": "all"}, headers=bearer(alice_token))
+    T.eq([item["username"] for item in res.json()["items"]], ["class_alice"], "删除好友后好友榜只剩自己")
+
+    res = client.get("/api/classes")
+    check_error(res, 401, "unauthorized", "未登录查看我的班级被拒绝")
+    res = client.post("/api/classes", json={"name": "班级"})
+    check_error(res, 401, "unauthorized", "未登录创建班级被拒绝")
+    res = client.post("/api/classes/join", json={"inviteCode": "ABCDEFGH"})
+    check_error(res, 401, "unauthorized", "未登录加入班级被拒绝")
+
+    res = client.post("/api/classes", headers=bearer(alice_token), json={"name": ""})
+    check_error(res, 400, "invalid_input", "班级名称为空被拒绝")
+    res = client.post("/api/classes", headers=bearer(alice_token), json={"name": "班" * 41})
+    check_error(res, 400, "invalid_input", "班级名称过长被拒绝")
+    res = client.post("/api/classes", headers=bearer(alice_token), json={"name": "一年级A班"})
+    T.eq(res.status_code, 201, "创建班级成功")
+    alice_class = res.json()["class"]
+    class_id = alice_class["id"]
+    invite_code = alice_class["inviteCode"]
+    T.eq(alice_class["name"], "一年级A班", "班级名称正确")
+    T.check(re.match(r"^[A-Z2-9]{8}$", invite_code) is not None, "邀请码为 8 位大写字母数字")
+    T.eq(alice_class["owner"]["username"], "class_alice", "班级返回创建者")
+    T.eq(alice_class["isOwner"], True, "创建者 isOwner 为 true")
+    T.eq(alice_class["memberCount"], 1, "创建后成员数为 1")
+    T.check(alice_class.get("createdAt") and alice_class.get("joinedAt"), "班级返回创建与加入时间")
+    res = client.post("/api/classes", headers=bearer(bob_token), json={"name": "二年级B班"})
+    T.eq(res.status_code, 201, "另一个用户创建班级成功")
+    bob_class = res.json()["class"]
+    T.check(bob_class["inviteCode"] != invite_code, "不同班级邀请码唯一")
+
+    res = client.get("/api/classes", headers=bearer(alice_token))
+    T.eq(res.json()["count"], 1, "alice 的班级列表有 1 个班级")
+    T.eq(res.json()["classes"][0]["id"], class_id, "班级列表返回创建的班级")
+
+    res = client.post("/api/classes/join", headers=bearer(bob_token), json={"inviteCode": "ZZZZZZZZ"})
+    check_error(res, 404, "class_not_found", "无效邀请码加入班级被拒绝")
+    res = client.post("/api/classes/join", headers=bearer(bob_token), json={"inviteCode": ""})
+    check_error(res, 400, "invalid_input", "空邀请码被拒绝")
+    res = client.post(
+        "/api/classes/join", headers=bearer(bob_token), json={"inviteCode": invite_code.lower()}
+    )
+    T.eq(res.status_code, 200, "有效邀请码可加入班级（大小写不敏感）")
+    joined = res.json()
+    T.eq(joined["alreadyMember"], False, "首次加入 alreadyMember=false")
+    T.eq(joined["class"]["memberCount"], 2, "加入后班级成员数为 2")
+    T.eq(joined["class"]["isOwner"], False, "加入者不是班级创建者")
+    res = client.post("/api/classes/join", headers=bearer(bob_token), json={"inviteCode": invite_code})
+    T.eq(res.status_code, 200, "重复加入班级幂等成功")
+    T.eq(res.json()["alreadyMember"], True, "重复加入 alreadyMember=true")
+    T.eq(res.json()["class"]["memberCount"], 2, "重复加入成员数不变")
+    res = client.get("/api/classes", headers=bearer(bob_token))
+    T.eq(res.json()["count"], 2, "bob 的班级列表包含自己创建和加入的班级")
+
+    res = client.get("/api/leaderboard", params={"scope": "class"})
+    check_error(res, 401, "unauthorized", "未登录查看班级榜被拒绝")
+    res = client.get("/api/leaderboard", params={"scope": "class"}, headers=bearer(alice_token))
+    check_error(res, 400, "class_required", "班级榜缺少 classId 被拒绝")
+    res = client.get(
+        "/api/leaderboard", params={"scope": "class", "classId": "abc"}, headers=bearer(alice_token)
+    )
+    check_error(res, 400, "invalid_class", "班级榜非法 classId 被拒绝")
+    res = client.get(
+        "/api/leaderboard", params={"scope": "class", "classId": "999999"}, headers=bearer(alice_token)
+    )
+    check_error(res, 403, "not_class_member", "非班级成员无法查看不存在的班级榜")
+    res = client.get(
+        "/api/leaderboard", params={"scope": "class", "classId": str(class_id)}, headers=bearer(carol_token)
+    )
+    check_error(res, 403, "not_class_member", "非班级成员无法查看班级榜")
+    res = client.get(
+        "/api/leaderboard",
+        params={"scope": "class", "classId": str(class_id), "mode": "all"},
+        headers=bearer(bob_token),
+    )
+    T.eq(res.status_code, 200, "班级成员可查看班级榜")
+    class_board = res.json()
+    T.eq(class_board["scope"], "class", "班级榜返回 scope=class")
+    T.eq(class_board["classId"], class_id, "班级榜返回 classId")
+    T.eq(class_board["className"], "一年级A班", "班级榜返回班级名称")
+    T.eq([item["username"] for item in class_board["items"]], ["class_bob", "class_alice"], "班级榜包含全部成员且排除非成员")
+    res = client.get(
+        "/api/leaderboard",
+        params={"scope": "class", "classId": str(class_id), "mode": "flash"},
+        headers=bearer(alice_token),
+    )
+    T.eq(res.json()["count"], 0, "班级榜按无成绩模式筛选为空")
+
+    res = client.post("/api/classes/%s/leave" % class_id, headers=bearer(carol_token))
+    check_error(res, 404, "not_class_member", "非成员退出班级返回 404")
+    res = client.post("/api/classes/%s/leave" % class_id, headers=bearer(bob_token))
+    T.eq(res.status_code, 200, "普通成员退出班级成功")
+    T.eq(res.json()["dissolved"], False, "普通成员退出不删除班级")
+    res = client.get("/api/classes", headers=bearer(bob_token))
+    T.check(all(item["id"] != class_id for item in res.json()["classes"]), "退出后班级列表不再包含该班级")
+    res = client.get(
+        "/api/leaderboard", params={"scope": "class", "classId": str(class_id)}, headers=bearer(bob_token)
+    )
+    check_error(res, 403, "not_class_member", "退出后无法查看原班级排行榜")
+    res = client.post("/api/classes/%s/leave" % class_id, headers=bearer(alice_token))
+    T.eq(res.status_code, 200, "创建者退出班级成功")
+    T.eq(res.json()["dissolved"], True, "创建者退出即解散班级")
+    res = client.post("/api/classes/join", headers=bearer(bob_token), json={"inviteCode": invite_code})
+    check_error(res, 404, "class_not_found", "班级解散后邀请码失效")
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM classes WHERE id = %s", (class_id,))
+            class_rows = int(cur.fetchone()["n"])
+            cur.execute("SELECT COUNT(*) AS n FROM class_members WHERE class_id = %s", (class_id,))
+            member_rows = int(cur.fetchone()["n"])
+    finally:
+        conn.close()
+    T.check(class_rows == 0 and member_rows == 0, "解散班级会清理班级与成员记录")
+
+
 class MockAIHandler(BaseHTTPRequestHandler):
     received = []
 
@@ -1129,6 +1736,10 @@ def test_db_unavailable(settings):
     res = client.get("/api/health")
     message = check_error(res, 503, "database_unavailable", "数据库不可用健康检查")
     T.check("数据库" in message, "数据库错误提示中文说明")
+    health = res.json()
+    T.eq(health.get("ok"), False, "数据库不可用时健康检查 ok 为 false")
+    T.eq(health.get("version"), "1.5.0", "数据库不可用时健康检查仍返回版本")
+    T.eq(health.get("database"), "unavailable", "数据库不可用时健康检查 database 状态为 unavailable")
     res = client.post("/api/auth/register", json={"username": "validname", "password": "secret123"})
     check_error(res, 503, "database_unavailable", "数据库不可用注册接口")
     res = client.get("/api/leaderboard")
@@ -1138,7 +1749,7 @@ def test_db_unavailable(settings):
 
 
 def main():
-    print("かな帖 v1.4.0 后端 API 测试（测试库：%s）" % os.environ["DB_NAME"])
+    print("かな帖 v1.5.0 后端 API 测试（测试库：%s）" % os.environ["DB_NAME"])
     settings = Settings.from_env()
     try:
         init_database(settings)
@@ -1191,6 +1802,16 @@ def main():
         except Exception as exc:
             traceback.print_exc()
             T.check(False, "成绩与排行榜 执行异常：%s" % exc)
+        try:
+            test_admin_lessons(client, settings)
+        except Exception as exc:
+            traceback.print_exc()
+            T.check(False, "在线课时与管理员权限 执行异常：%s" % exc)
+        try:
+            test_friends_classes(client, settings)
+        except Exception as exc:
+            traceback.print_exc()
+            T.check(False, "好友、班级与好友/班级排行榜 执行异常：%s" % exc)
         try:
             test_chat_proxy(settings)
         except Exception as exc:

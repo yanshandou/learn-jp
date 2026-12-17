@@ -74,6 +74,23 @@ def init_database(settings: Settings) -> None:
                 cur.execute(
                     "ALTER TABLE sync_data ADD COLUMN version INT UNSIGNED NOT NULL DEFAULT 1 AFTER payload_bytes"
                 )
+            cur.execute(
+                "SELECT COUNT(*) AS n FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
+                "AND COLUMN_NAME = 'is_admin'"
+            )
+            has_is_admin = int((cur.fetchone() or {}).get("n") or 0) > 0
+            if not has_is_admin:
+                cur.execute(
+                    "ALTER TABLE users ADD COLUMN is_admin TINYINT(1) NOT NULL DEFAULT 0 AFTER password_hash"
+                )
+            admins = [name for name in settings.admin_usernames if name]
+            if admins:
+                placeholders = ", ".join(["%s"] * len(admins))
+                cur.execute(
+                    "UPDATE users SET is_admin = 1 WHERE username IN (" + placeholders + ")",
+                    tuple(admins),
+                )
         conn.commit()
     finally:
         conn.close()

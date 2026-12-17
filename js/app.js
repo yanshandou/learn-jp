@@ -392,26 +392,65 @@
     LESSON_BY_ID[lesson.id] = lesson;
   });
 
-  var COURSE = window.KANA_COURSE && typeof window.KANA_COURSE === 'object' ? window.KANA_COURSE : null;
+  var STATIC_COURSE = window.KANA_COURSE && typeof window.KANA_COURSE === 'object' ? window.KANA_COURSE : null;
+  var COURSE = null;
   var COURSE_LESSONS = [];
   var COURSE_BY_ID = Object.create(null);
   var COURSE_TAGS = [];
-  if (COURSE && Array.isArray(COURSE.lessons)) {
-    COURSE_LESSONS = COURSE.lessons
-      .filter(function (lesson) {
-        return lesson && typeof lesson === 'object' && typeof lesson.id === 'string' && lesson.id;
-      })
-      .slice()
-      .sort(function (a, b) {
-        return (Number(a.order) || 0) - (Number(b.order) || 0);
-      });
-    COURSE_LESSONS.forEach(function (lesson) {
-      COURSE_BY_ID[lesson.id] = lesson;
-      (Array.isArray(lesson.tags) ? lesson.tags : []).forEach(function (tag) {
-        if (typeof tag === 'string' && tag && COURSE_TAGS.indexOf(tag) === -1) COURSE_TAGS.push(tag);
+
+  function applyCourseData(data) {
+    COURSE_LESSONS = [];
+    COURSE_BY_ID = Object.create(null);
+    COURSE_TAGS = [];
+    if (!data || typeof data !== 'object') {
+      COURSE = null;
+      return false;
+    }
+    var lessons = [];
+    var byId = Object.create(null);
+    var tags = [];
+    (Array.isArray(data.lessons) ? data.lessons : []).forEach(function (raw) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id || byId[raw.id]) return;
+      var orderValue = Number(raw.order);
+      var lesson = {
+        id: raw.id,
+        order: isFinite(orderValue) && orderValue > 0 ? Math.floor(orderValue) : lessons.length + 1,
+        title: typeof raw.title === 'string' ? raw.title : '',
+        date: typeof raw.date === 'string' ? raw.date : '',
+        tags: Array.isArray(raw.tags)
+          ? raw.tags.filter(function (tag) { return typeof tag === 'string' && tag; })
+          : [],
+        summary: typeof raw.summary === 'string' ? raw.summary : '',
+        blocks: Array.isArray(raw.blocks) ? raw.blocks : [],
+        published: raw.published !== false,
+        source: raw.source === 'online' ? 'online' : 'static',
+        createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : ''
+      };
+      lessons.push(lesson);
+      byId[lesson.id] = lesson;
+      lesson.tags.forEach(function (tag) {
+        if (tags.indexOf(tag) === -1) tags.push(tag);
       });
     });
+    lessons.sort(function (a, b) {
+      return (a.order - b.order) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
+    COURSE = {
+      id: typeof data.id === 'string' ? data.id : '',
+      title: typeof data.title === 'string' && data.title ? data.title : '日语入门课',
+      subtitle: typeof data.subtitle === 'string' ? data.subtitle : '',
+      description: typeof data.description === 'string' ? data.description : '',
+      level: typeof data.level === 'string' ? data.level : '',
+      updated: typeof data.updated === 'string' ? data.updated : '',
+      lessons: lessons
+    };
+    COURSE_LESSONS = lessons;
+    COURSE_BY_ID = byId;
+    COURSE_TAGS = tags;
+    return true;
   }
+  applyCourseData(STATIC_COURSE);
 
   var PAIR_BY_CHAR = Object.create(null);
   Object.keys(KANA.rows).forEach(function (type) {
@@ -442,7 +481,48 @@
     leaderboardFilter: 'all',
     leaderboardScope: 'personal',
     cloudForm: { serverUrl: null, username: '' },
-    cloudBoard: { mode: 'all', loading: false, error: '', items: [], loadedMode: null, seq: 0 },
+    cloudBoard: {
+      mode: 'all',
+      scope: 'global',
+      classId: null,
+      className: '',
+      loading: false,
+      error: '',
+      items: [],
+      loadedMode: null,
+      loadedKey: '',
+      errorKey: '',
+      seq: 0
+    },
+    social: {
+      loaded: false,
+      loading: false,
+      error: '',
+      message: null,
+      searchQuery: '',
+      searchResults: [],
+      searchLoading: false,
+      searchError: '',
+      searched: false,
+      requests: [],
+      friends: [],
+      classes: [],
+      activeClassId: null,
+      actionBusy: '',
+      classNameInput: '',
+      inviteCodeInput: ''
+    },
+    courseServer: { loading: false, loaded: false, error: '', sources: null },
+    courseAdmin: {
+      open: false,
+      loading: false,
+      error: '',
+      message: null,
+      items: [],
+      staticLessons: [],
+      form: null,
+      busy: false
+    },
     audioCtx: null,
     trace: null,
     traceReady: false,
@@ -720,31 +800,47 @@
 
       if (parsed.course && typeof parsed.course === 'object') {
         var courseData = parsed.course;
+        var validCourseId = function (id) {
+          return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+        };
         if (courseData.completed && typeof courseData.completed === 'object') {
           Object.keys(courseData.completed).forEach(function (id) {
-            if (COURSE_BY_ID[id] && courseData.completed[id]) fresh.course.completed[id] = true;
+            if (validCourseId(id) && courseData.completed[id]) fresh.course.completed[id] = true;
           });
         }
-        if (typeof courseData.lastLessonId === 'string' && COURSE_BY_ID[courseData.lastLessonId]) {
+        if (validCourseId(courseData.lastLessonId)) {
           fresh.course.lastLessonId = courseData.lastLessonId;
         }
         if (courseData.quiz && typeof courseData.quiz === 'object') {
           Object.keys(courseData.quiz).forEach(function (lessonId) {
+            if (!validCourseId(lessonId)) return;
             var lesson = COURSE_BY_ID[lessonId];
             var entry = courseData.quiz[lessonId];
-            if (!lesson || !entry || typeof entry !== 'object') return;
+            if (!entry || typeof entry !== 'object') return;
             var rawAnswers = entry.answers && typeof entry.answers === 'object' ? entry.answers : {};
-            var quizQuestions = courseQuizQuestions(lesson);
             var answers = {};
-            quizQuestions.forEach(function (question) {
-              var chosen = rawAnswers[question.id];
-              if (
-                typeof chosen === 'number' && isFinite(chosen) && Math.floor(chosen) === chosen &&
-                chosen >= 0 && chosen < question.options.length
-              ) {
-                answers[question.id] = chosen;
-              }
-            });
+            if (lesson) {
+              var quizQuestions = courseQuizQuestions(lesson);
+              quizQuestions.forEach(function (question) {
+                var chosen = rawAnswers[question.id];
+                if (
+                  typeof chosen === 'number' && isFinite(chosen) && Math.floor(chosen) === chosen &&
+                  chosen >= 0 && chosen < question.options.length
+                ) {
+                  answers[question.id] = chosen;
+                }
+              });
+            } else {
+              Object.keys(rawAnswers).forEach(function (qid) {
+                var chosen = rawAnswers[qid];
+                if (
+                  validCourseId(qid) && typeof chosen === 'number' && isFinite(chosen) &&
+                  Math.floor(chosen) === chosen && chosen >= 0 && chosen <= 100
+                ) {
+                  answers[qid] = chosen;
+                }
+              });
+            }
             if (Object.keys(answers).length) fresh.course.quiz[lessonId] = { answers: answers };
           });
         }
@@ -1446,9 +1542,10 @@
     }).join('');
     var lastRead = !!(store.course && store.course.lastLessonId === lesson.id && !completed);
     var statusText = completed ? '✓ 已完成' : lastRead ? '学习中' : '未完成';
+    var sourceLabel = lesson.source === 'online' ? '在线课时' : '内置课时';
     return (
       '<button type="button" class="course-card' + (completed ? ' is-done' : '') + '" data-course-lesson-id="' +
-      escAttr(lesson.id) + '" data-tutor-ref="课程课时">' +
+      escAttr(lesson.id) + '" data-course-source="' + escAttr(lesson.source || 'static') + '" data-tutor-ref="课程课时">' +
       '<span class="course-card-top">' +
       '<span class="course-card-no">第 ' + esc(String(lesson.order)) + ' 课</span>' +
       '<span class="course-status' + (completed ? ' is-done' : '') + '">' + statusText + '</span>' +
@@ -1460,6 +1557,7 @@
       '<span class="course-card-date">' + esc(lesson.date) + '</span>' +
       '<span class="course-card-quiz">小测 ' + quiz.total + ' 题' +
       (quiz.answered ? ' · 已答 ' + quiz.answered + ' · 答对 ' + quiz.correct : '') + '</span>' +
+      '<span class="course-source-badge" data-course-source="' + escAttr(lesson.source || 'static') + '">' + sourceLabel + '</span>' +
       '</span>' +
       '</button>'
     );
@@ -1514,6 +1612,9 @@
       (next
         ? '<button type="button" class="btn btn-primary course-continue" id="course-continue" data-course-continue="' +
           escAttr(next.id) + '">继续学习：' + esc(next.title) + '</button>'
+        : '') +
+      (isCloudAdmin()
+        ? '<button type="button" class="btn btn-soft course-admin-open" id="course-admin-open">课程管理</button>'
         : '') +
       '</div>' +
       '</div>' +
@@ -1739,7 +1840,9 @@
       (completed ? '✓ 已完成' : '未完成') + '</span>' +
       '</div>' +
       '<h1 class="course-lesson-title">' + esc(lesson.title) + '</h1>' +
-      '<p class="course-lesson-meta"><span>' + esc(lesson.date) + '</span><span class="course-card-tags">' + tagsHTML + '</span></p>' +
+      '<p class="course-lesson-meta"><span>' + esc(lesson.date) + '</span><span class="course-card-tags">' + tagsHTML +
+      '</span><span class="course-source-badge" data-course-source="' + escAttr(lesson.source || 'static') + '">' +
+      (lesson.source === 'online' ? '在线课时' : '内置课时') + '</span></p>' +
       '<p class="course-lesson-summary">' + esc(lesson.summary) + '</p>' +
       '<p class="course-lesson-progress-note">小测进度：已答 ' + quizSummary.answered + ' / ' + quizSummary.total + ' 题' +
       (quizSummary.answered ? '，答对 ' + quizSummary.correct + ' 题' : '') + ' · 作答计入每日目标</p>' +
@@ -1765,9 +1868,705 @@
       '</div>';
   }
 
+  function setCourseData(data) {
+    if (!applyCourseData(data)) return false;
+    if (app.courseTag !== '全部' && COURSE_TAGS.indexOf(app.courseTag) === -1) {
+      app.courseTag = '全部';
+    }
+    if (app.courseLessonId && !COURSE_BY_ID[app.courseLessonId]) {
+      app.courseLessonId = null;
+    }
+    return true;
+  }
+
+  function loadServerCourse(force) {
+    if (!window.KANACHO_BACKEND) return;
+    if (!force && (app.courseServer.loading || app.courseServer.loaded)) return;
+    app.courseServer.loading = true;
+    app.courseServer.error = '';
+    window
+      .fetch('/api/lessons', { headers: { Accept: 'application/json' } })
+      .then(function (response) {
+        if (!response || !response.ok) throw new Error('课程接口不可用');
+        return response.json();
+      })
+      .then(function (data) {
+        app.courseServer.loading = false;
+        if (!data || typeof data !== 'object' || !data.course || !Array.isArray(data.lessons)) {
+          app.courseServer.error = '课程数据格式不正确';
+          return;
+        }
+        var course = data.course || {};
+        var ok = setCourseData({
+          id: course.id || '',
+          title: course.title || '',
+          subtitle: course.subtitle || '',
+          description: course.description || '',
+          level: course.level || '',
+          updated: course.updated || '',
+          lessons: data.lessons
+        });
+        if (!ok) {
+          app.courseServer.error = '课程数据格式不正确';
+          return;
+        }
+        app.courseServer.loaded = true;
+        app.courseServer.sources = data.sources && typeof data.sources === 'object' ? data.sources : null;
+        if (app.view === 'course') renderCourse();
+      })
+      .catch(function () {
+        app.courseServer.loading = false;
+        app.courseServer.error = '在线课时加载失败，已显示内置课程。';
+      });
+  }
+
+  var ADMIN_BLOCK_LABELS = {
+    text: '讲解',
+    examples: '例句',
+    vocab: '词汇',
+    pitfalls: '易错点',
+    quiz: '小测'
+  };
+
+  function adminBlockId(type, existing) {
+    var list = existing || [];
+    var index = list.length + 1;
+    var id = type + '-' + index;
+    var bump = 2;
+    while (
+      list.some(function (item) {
+        return item && item.id === id;
+      })
+    ) {
+      id = type + '-' + (index + bump);
+      bump += 1;
+    }
+    return id;
+  }
+
+  function adminNewQuestion(existing) {
+    var list = existing || [];
+    var index = list.length + 1;
+    var id = 'q' + index;
+    var bump = 2;
+    while (
+      list.some(function (item) {
+        return item && item.id === id;
+      })
+    ) {
+      id = 'q' + (index + bump);
+      bump += 1;
+    }
+    return { id: id, prompt: '', optionsText: '', answer: '0', explanation: '' };
+  }
+
+  function adminNewBlock(type, existing) {
+    var key = ADMIN_BLOCK_LABELS[type] ? type : 'text';
+    var block = { id: adminBlockId(key, existing || []), type: key, title: ADMIN_BLOCK_LABELS[key] };
+    if (key === 'text') {
+      block.paragraphsText = '';
+    } else if (key === 'examples') {
+      block.items = [{ ja: '', kana: '', romaji: '', zh: '', note: '' }];
+    } else if (key === 'vocab') {
+      block.items = [{ word: '', kana: '', romaji: '', meaning: '' }];
+    } else if (key === 'pitfalls') {
+      block.items = [{ title: '', text: '' }];
+    } else {
+      block.questions = [adminNewQuestion([])];
+    }
+    return block;
+  }
+
+  function adminNewItem(type, existing) {
+    var list = existing || [];
+    if (type === 'examples') return { ja: '', kana: '', romaji: '', zh: '', note: '' };
+    if (type === 'vocab') return { word: '', kana: '', romaji: '', meaning: '' };
+    if (type === 'pitfalls') return { title: '', text: '' };
+    return {};
+  }
+
+  function adminFormFromLesson(lesson) {
+    var blocks = (Array.isArray(lesson.blocks) ? lesson.blocks : []).map(function (block) {
+      var type = ADMIN_BLOCK_LABELS[block.type] ? block.type : 'text';
+      var out = {
+        id: String(block.id || ''),
+        type: type,
+        title: String(block.title || ADMIN_BLOCK_LABELS[type])
+      };
+      if (type === 'text') {
+        out.paragraphsText = (Array.isArray(block.paragraphs) ? block.paragraphs : []).join('\n');
+      } else if (type === 'examples') {
+        out.items = (Array.isArray(block.items) ? block.items : []).map(function (item) {
+          return {
+            ja: String(item.ja || ''),
+            kana: String(item.kana || ''),
+            romaji: String(item.romaji || ''),
+            zh: String(item.zh || ''),
+            note: String(item.note || '')
+          };
+        });
+      } else if (type === 'vocab') {
+        out.items = (Array.isArray(block.items) ? block.items : []).map(function (item) {
+          return {
+            word: String(item.word || ''),
+            kana: String(item.kana || ''),
+            romaji: String(item.romaji || ''),
+            meaning: String(item.meaning || '')
+          };
+        });
+      } else if (type === 'pitfalls') {
+        out.items = (Array.isArray(block.items) ? block.items : []).map(function (item) {
+          return { title: String(item.title || ''), text: String(item.text || '') };
+        });
+      } else if (type === 'quiz') {
+        out.questions = (Array.isArray(block.questions) ? block.questions : []).map(function (question) {
+          return {
+            id: String(question.id || ''),
+            prompt: String(question.prompt || ''),
+            optionsText: (Array.isArray(question.options) ? question.options : []).join('\n'),
+            answer: String(typeof question.answer === 'number' ? question.answer : 0),
+            explanation: String(question.explanation || '')
+          };
+        });
+      }
+      return out;
+    });
+    return {
+      mode: 'edit',
+      originalId: String(lesson.id || ''),
+      id: String(lesson.id || ''),
+      order: String(lesson.order || 1),
+      title: String(lesson.title || ''),
+      date: String(lesson.date || ''),
+      tagsText: (Array.isArray(lesson.tags) ? lesson.tags : []).join('，'),
+      summary: String(lesson.summary || ''),
+      published: !!lesson.published,
+      blocks: blocks
+    };
+  }
+
+  function adminNewForm() {
+    var maxOrder = 0;
+    COURSE_LESSONS.forEach(function (lesson) {
+      maxOrder = Math.max(maxOrder, Number(lesson.order) || 0);
+    });
+    app.courseAdmin.items.forEach(function (lesson) {
+      maxOrder = Math.max(maxOrder, Number(lesson.order) || 0);
+    });
+    return {
+      mode: 'create',
+      originalId: '',
+      id: '',
+      order: String(maxOrder + 1),
+      title: '',
+      date: localDateKey(),
+      tagsText: '',
+      summary: '',
+      published: false,
+      blocks: [adminNewBlock('text', [])]
+    };
+  }
+
+  function adminInputField(label, field, value, extra) {
+    return (
+      '<label class="cloud-field admin-field"><span>' + esc(label) + '</span>' +
+      '<input type="text" data-admin-field="' + escAttr(field) + '" value="' + escAttr(value || '') + '"' +
+      (extra || '') + ' autocomplete="off" spellcheck="false"></label>'
+    );
+  }
+
+  function adminBlockHTML(block, index) {
+    var type = block.type;
+    var typeOptions = Object.keys(ADMIN_BLOCK_LABELS)
+      .map(function (key) {
+        return (
+          '<option value="' + key + '"' + (key === type ? ' selected' : '') + '>' +
+          esc(ADMIN_BLOCK_LABELS[key]) + '（' + key + '）</option>'
+        );
+      })
+      .join('');
+    var body = '';
+    if (type === 'text') {
+      body =
+        '<label class="cloud-field admin-field admin-field-wide"><span>讲解段落（每行一段）</span>' +
+        '<textarea rows="4" data-admin-block="' + index + '" data-admin-block-field="paragraphsText">' +
+        esc(block.paragraphsText || '') + '</textarea></label>';
+    } else if (type === 'examples' || type === 'vocab' || type === 'pitfalls') {
+      var items = Array.isArray(block.items) ? block.items : [];
+      var itemLabel = type === 'examples' ? '例句' : type === 'vocab' ? '词汇' : '易错点';
+      var fields =
+        type === 'examples'
+          ? [
+              ['ja', '日文'],
+              ['kana', '假名'],
+              ['romaji', '罗马音'],
+              ['zh', '中文'],
+              ['note', '备注（可选）']
+            ]
+          : type === 'vocab'
+            ? [
+                ['word', '词'],
+                ['kana', '假名'],
+                ['romaji', '罗马音'],
+                ['meaning', '释义']
+              ]
+            : [
+                ['title', '易错点'],
+                ['text', '说明']
+              ];
+      body =
+        items
+          .map(function (item, itemIndex) {
+            return (
+              '<div class="admin-subitem">' +
+              '<div class="admin-subitem-head"><strong>' + itemLabel + ' ' + (itemIndex + 1) + '</strong>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-admin-remove-item="' + index + ':' + itemIndex +
+              '">移除</button></div>' +
+              '<div class="admin-form-grid">' +
+              fields
+                .map(function (pair) {
+                  var key = pair[0];
+                  return (
+                    '<label class="cloud-field admin-field"><span>' + esc(pair[1]) + '</span>' +
+                    '<input type="text" data-admin-block="' + index + '" data-admin-item="' + itemIndex +
+                    '" data-admin-item-field="' + key + '" value="' + escAttr(item[key] || '') +
+                    '" autocomplete="off" spellcheck="false"></label>'
+                  );
+                })
+                .join('') +
+              '</div></div>'
+            );
+          })
+          .join('') +
+        '<button type="button" class="btn btn-soft btn-xs" data-admin-add-item="' + index + '">添加' + itemLabel + '</button>';
+    } else if (type === 'quiz') {
+      var questions = Array.isArray(block.questions) ? block.questions : [];
+      body =
+        questions
+          .map(function (question, qIndex) {
+            return (
+              '<div class="admin-subitem">' +
+              '<div class="admin-subitem-head"><strong>第 ' + (qIndex + 1) + ' 题</strong>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-admin-remove-question="' + index + ':' + qIndex +
+              '">移除</button></div>' +
+              '<div class="admin-form-grid">' +
+              '<label class="cloud-field admin-field"><span>题目 ID</span>' +
+              '<input type="text" data-admin-block="' + index + '" data-admin-question="' + qIndex +
+              '" data-admin-question-field="id" value="' + escAttr(question.id || '') + '" autocomplete="off" spellcheck="false"></label>' +
+              '<label class="cloud-field admin-field"><span>正确选项索引（从 0 开始）</span>' +
+              '<input type="number" min="0" data-admin-block="' + index + '" data-admin-question="' + qIndex +
+              '" data-admin-question-field="answer" value="' + escAttr(question.answer || '0') + '"></label>' +
+              '</div>' +
+              '<label class="cloud-field admin-field admin-field-wide"><span>题干</span>' +
+              '<textarea rows="2" data-admin-block="' + index + '" data-admin-question="' + qIndex +
+              '" data-admin-question-field="prompt">' + esc(question.prompt || '') + '</textarea></label>' +
+              '<label class="cloud-field admin-field admin-field-wide"><span>选项（每行一个）</span>' +
+              '<textarea rows="3" data-admin-block="' + index + '" data-admin-question="' + qIndex +
+              '" data-admin-question-field="optionsText">' + esc(question.optionsText || '') + '</textarea></label>' +
+              '<label class="cloud-field admin-field admin-field-wide"><span>解析</span>' +
+              '<textarea rows="2" data-admin-block="' + index + '" data-admin-question="' + qIndex +
+              '" data-admin-question-field="explanation">' + esc(question.explanation || '') + '</textarea></label>' +
+              '</div>'
+            );
+          })
+          .join('') +
+        '<button type="button" class="btn btn-soft btn-xs" data-admin-add-question="' + index + '">添加题目</button>';
+    }
+    return (
+      '<div class="admin-block" data-admin-block-wrap="' + index + '" data-admin-block-type-value="' + escAttr(type) + '">' +
+      '<div class="admin-block-head"><strong>内容块 ' + (index + 1) + '</strong>' +
+      '<label class="admin-block-type"><span>类型</span><select data-admin-block-type="' + index + '">' +
+      typeOptions + '</select></label>' +
+      '<button type="button" class="btn btn-ghost btn-xs danger-btn" data-admin-remove-block="' + index + '">删除内容块</button></div>' +
+      '<div class="admin-form-grid">' +
+      '<label class="cloud-field admin-field"><span>块 ID</span>' +
+      '<input type="text" data-admin-block="' + index + '" data-admin-block-field="id" value="' + escAttr(block.id || '') +
+      '" autocomplete="off" spellcheck="false"></label>' +
+      '<label class="cloud-field admin-field"><span>块标题</span>' +
+      '<input type="text" data-admin-block="' + index + '" data-admin-block-field="title" value="' + escAttr(block.title || '') +
+      '" autocomplete="off" spellcheck="false"></label>' +
+      '</div>' +
+      body +
+      '</div>'
+    );
+  }
+
+  function renderCourseAdminFormHTML(form) {
+    var blocksHTML = (form.blocks || []).length
+      ? form.blocks.map(adminBlockHTML).join('')
+      : '<div class="empty-state"><strong>还没有内容块</strong>点击下方按钮添加讲解、例句、词汇、易错点或小测。</div>';
+    var addButtons = Object.keys(ADMIN_BLOCK_LABELS)
+      .map(function (type) {
+        return (
+          '<button type="button" class="btn btn-soft btn-xs" data-admin-add-block="' + type + '">添加' +
+          esc(ADMIN_BLOCK_LABELS[type]) + '</button>'
+        );
+      })
+      .join('');
+    return (
+      '<form id="course-admin-form" class="admin-form" novalidate>' +
+      '<div class="admin-form-grid">' +
+      adminInputField('课时标题', 'title', form.title) +
+      adminInputField('课时 ID（新建可留空自动生成）', 'id', form.id, form.mode === 'edit' ? ' readonly' : '') +
+      '<label class="cloud-field admin-field"><span>序号</span>' +
+      '<input type="number" min="1" data-admin-field="order" value="' + escAttr(form.order || '') + '"></label>' +
+      '<label class="cloud-field admin-field"><span>日期</span>' +
+      '<input type="date" data-admin-field="date" value="' + escAttr(form.date || '') + '"></label>' +
+      adminInputField('标签（逗号分隔）', 'tags', form.tagsText) +
+      '<label class="admin-check"><input type="checkbox" data-admin-field="published"' +
+      (form.published ? ' checked' : '') + '><span>发布（取消勾选保存为草稿）</span></label>' +
+      '</div>' +
+      '<label class="cloud-field admin-field admin-field-wide"><span>课时简介</span>' +
+      '<textarea rows="2" data-admin-field="summary">' + esc(form.summary || '') + '</textarea></label>' +
+      '<div class="admin-blocks-head"><strong>内容块</strong><span>支持讲解、例句、词汇、易错点、小测五种类型</span></div>' +
+      '<div class="admin-blocks">' + blocksHTML + '</div>' +
+      '<div class="admin-block-add"><span>添加内容块：</span>' + addButtons + '</div>' +
+      '<div class="admin-form-actions">' +
+      '<button type="submit" class="btn btn-primary" id="course-admin-save"' + (app.courseAdmin.busy ? ' disabled' : '') + '>' +
+      (app.courseAdmin.busy ? '保存中…' : form.mode === 'edit' ? '保存修改' : '创建课时') + '</button>' +
+      '<button type="button" class="btn btn-ghost" id="course-admin-cancel">取消</button>' +
+      '</div>' +
+      '</form>'
+    );
+  }
+
+  function renderCourseAdminListHTML() {
+    var admin = app.courseAdmin;
+    if (admin.loading && !admin.items.length) {
+      return '<div class="empty-state"><strong>正在加载在线课时…</strong>请稍候。</div>';
+    }
+    if (admin.error) {
+      return (
+        '<div class="empty-state cloud-error"><strong>无法加载课程管理数据</strong>' + esc(admin.error) +
+        '<div><button type="button" class="btn btn-soft btn-xs" id="course-admin-reload">重试</button></div></div>'
+      );
+    }
+    var onlineHTML = admin.items.length
+      ? admin.items
+          .map(function (lesson) {
+            var tags = (Array.isArray(lesson.tags) ? lesson.tags : [])
+              .map(function (tag) { return '<span class="course-tag">' + esc(tag) + '</span>'; })
+              .join('');
+            return (
+              '<li class="admin-lesson-item" data-admin-lesson-id="' + escAttr(lesson.id) + '">' +
+              '<div class="admin-lesson-main">' +
+              '<div class="admin-lesson-title"><strong>' + esc(lesson.title) + '</strong>' +
+              '<span class="course-status' + (lesson.published ? ' is-done' : '') + '">' +
+              (lesson.published ? '已发布' : '草稿') + '</span></div>' +
+              '<div class="admin-lesson-meta"><span>ID：' + esc(lesson.id) + '</span><span>序号：' + esc(String(lesson.order)) +
+              '</span><span>日期：' + esc(lesson.date) + '</span><span class="course-card-tags">' + tags + '</span></div>' +
+              '<p class="admin-lesson-summary">' + esc(lesson.summary) + '</p>' +
+              '</div>' +
+              '<div class="admin-lesson-actions">' +
+              '<button type="button" class="btn btn-soft btn-xs" data-admin-edit="' + escAttr(lesson.id) + '">编辑</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs danger-btn" data-admin-delete="' + escAttr(lesson.id) +
+              '"' + (admin.busy ? ' disabled' : '') + '>删除</button>' +
+              '</div>' +
+              '</li>'
+            );
+          })
+          .join('')
+      : '<div class="empty-state"><strong>还没有在线课时</strong>点击「新增课时」创建第一节在线课程。</div>';
+    var staticHTML = admin.staticLessons.length
+      ? admin.staticLessons
+          .map(function (lesson) {
+            return (
+              '<li class="admin-lesson-item admin-lesson-static">' +
+              '<div class="admin-lesson-main"><div class="admin-lesson-title"><strong>' + esc(lesson.title) + '</strong>' +
+              '<span class="course-source-badge" data-course-source="static">内置课时</span></div>' +
+              '<div class="admin-lesson-meta"><span>ID：' + esc(lesson.id) + '</span><span>序号：' + esc(String(lesson.order)) +
+              '</span><span>日期：' + esc(lesson.date || '') + '</span></div></div>' +
+              '<span class="admin-readonly-note">随 js/content.js 发布，只读</span>' +
+              '</li>'
+            );
+          })
+          .join('')
+      : '<div class="empty-state"><strong>没有内置课时</strong>当前仅使用在线课时。</div>';
+    return (
+      '<div class="admin-toolbar">' +
+      '<button type="button" class="btn btn-primary" id="course-admin-new">新增课时</button>' +
+      '<button type="button" class="btn btn-soft" id="course-admin-reload">刷新列表</button>' +
+      '</div>' +
+      '<div class="admin-section"><div class="admin-section-head"><strong>在线课时</strong><span>' +
+      admin.items.length + ' 节（含草稿）</span></div>' +
+      '<ul class="admin-lesson-list">' + onlineHTML + '</ul></div>' +
+      '<div class="admin-section"><div class="admin-section-head"><strong>内置课时索引</strong><span>' +
+      admin.staticLessons.length + ' 节</span></div>' +
+      '<ul class="admin-lesson-list">' + staticHTML + '</ul></div>'
+    );
+  }
+
+  function renderCourseAdmin() {
+    var root = $('#course-app');
+    if (!root) return;
+    if (!isCloudAdmin()) {
+      app.courseAdmin.open = false;
+      renderCourse();
+      return;
+    }
+    var admin = app.courseAdmin;
+    var message = admin.message;
+    var msgHTML = message && message.text
+      ? '<p class="admin-message is-' + escAttr(message.tone || 'info') + '" id="course-admin-message" role="status">' +
+        esc(message.text) + '</p>'
+      : '<p class="admin-message" id="course-admin-message" role="status"></p>';
+    var body = admin.form ? renderCourseAdminFormHTML(admin.form) : renderCourseAdminListHTML();
+    root.innerHTML =
+      '<div class="course-wrap course-admin-wrap">' +
+      '<div class="course-detail-top">' +
+      '<button type="button" class="btn btn-ghost btn-sm course-back" id="course-admin-back">' +
+      ICON.back + '<span>返回课程</span></button>' +
+      '<span class="course-detail-course">课程管理</span>' +
+      '</div>' +
+      '<section class="panel admin-panel" aria-labelledby="course-admin-title">' +
+      '<div class="panel-head"><div><h2 id="course-admin-title">课程管理</h2>' +
+      '<p class="panel-sub">在线课时保存在后端数据库；静态课时来自 js/content.js，合并展示给所有学习者。</p></div></div>' +
+      msgHTML +
+      body +
+      '</section>' +
+      '</div>';
+  }
+
+  function openCourseAdmin() {
+    if (!isCloudAdmin()) {
+      toast('需要管理员权限');
+      return;
+    }
+    app.courseAdmin.open = true;
+    app.courseAdmin.form = null;
+    app.courseAdmin.message = null;
+    renderCourseAdmin();
+    loadAdminLessons(true);
+  }
+
+  function loadAdminLessons(force) {
+    if (!isCloudAdmin()) return;
+    var admin = app.courseAdmin;
+    if (admin.loading) return;
+    admin.loading = true;
+    admin.error = '';
+    if (admin.open) renderCourseAdmin();
+    cloudRequest('GET', '/api/admin/lessons', undefined, { auth: true })
+      .then(function (data) {
+        admin.loading = false;
+        admin.items = data && Array.isArray(data.items) ? data.items : [];
+        admin.staticLessons = data && Array.isArray(data.static) ? data.static : [];
+        if (admin.open) renderCourseAdmin();
+      })
+      .catch(function (err) {
+        admin.loading = false;
+        admin.error = cloudErrorMessage(err);
+        if (admin.open) renderCourseAdmin();
+      });
+  }
+
+  function buildAdminLessonPayload(form) {
+    var tags = String(form.tagsText || '')
+      .split(/[,，]/)
+      .map(function (tag) { return tag.trim(); })
+      .filter(function (tag) { return !!tag; });
+    var blocks = (Array.isArray(form.blocks) ? form.blocks : []).map(function (block) {
+      var out = {
+        id: String(block.id || '').trim(),
+        type: block.type,
+        title: String(block.title || '').trim()
+      };
+      if (block.type === 'text') {
+        out.paragraphs = String(block.paragraphsText || '')
+          .split(/\r?\n/)
+          .map(function (line) { return line.trim(); })
+          .filter(function (line) { return !!line; });
+      } else if (block.type === 'examples') {
+        out.items = (Array.isArray(block.items) ? block.items : []).map(function (item) {
+          return {
+            ja: String(item.ja || '').trim(),
+            kana: String(item.kana || '').trim(),
+            romaji: String(item.romaji || '').trim(),
+            zh: String(item.zh || '').trim(),
+            note: String(item.note || '').trim()
+          };
+        });
+      } else if (block.type === 'vocab') {
+        out.items = (Array.isArray(block.items) ? block.items : []).map(function (item) {
+          return {
+            word: String(item.word || '').trim(),
+            kana: String(item.kana || '').trim(),
+            romaji: String(item.romaji || '').trim(),
+            meaning: String(item.meaning || '').trim()
+          };
+        });
+      } else if (block.type === 'pitfalls') {
+        out.items = (Array.isArray(block.items) ? block.items : []).map(function (item) {
+          return { title: String(item.title || '').trim(), text: String(item.text || '').trim() };
+        });
+      } else if (block.type === 'quiz') {
+        out.questions = (Array.isArray(block.questions) ? block.questions : []).map(function (question) {
+          var answerRaw = String(question.answer === undefined || question.answer === null ? '' : question.answer).trim();
+          var answerNumber = answerRaw === '' ? -1 : Number(answerRaw);
+          return {
+            id: String(question.id || '').trim(),
+            prompt: String(question.prompt || '').trim(),
+            options: String(question.optionsText || '')
+              .split(/\r?\n/)
+              .map(function (line) { return line.trim(); })
+              .filter(function (line) { return !!line; }),
+            answer: isFinite(answerNumber) && Math.floor(answerNumber) === answerNumber ? answerNumber : -1,
+            explanation: String(question.explanation || '').trim()
+          };
+        });
+      }
+      return out;
+    });
+    var parsedOrder = parseInt(String(form.order || ''), 10);
+    var payload = {
+      order: isFinite(parsedOrder) ? parsedOrder : 0,
+      title: String(form.title || '').trim(),
+      date: String(form.date || '').trim(),
+      tags: tags,
+      summary: String(form.summary || '').trim(),
+      blocks: blocks,
+      published: !!form.published
+    };
+    if (form.mode === 'edit') {
+      payload.id = form.originalId;
+    } else {
+      var idValue = String(form.id || '').trim();
+      if (idValue) payload.id = idValue;
+    }
+    return payload;
+  }
+
+  function saveAdminLesson() {
+    var admin = app.courseAdmin;
+    if (admin.busy) return;
+    if (!isCloudAdmin()) {
+      toast('需要管理员权限');
+      return;
+    }
+    var form = admin.form;
+    if (!form) return;
+    admin.busy = true;
+    admin.message = null;
+    renderCourseAdmin();
+    var isEdit = form.mode === 'edit';
+    var path = isEdit ? '/api/admin/lessons/' + encodeURIComponent(form.originalId) : '/api/admin/lessons';
+    cloudRequest(isEdit ? 'PUT' : 'POST', path, buildAdminLessonPayload(form), { auth: true })
+      .then(function () {
+        admin.busy = false;
+        admin.form = null;
+        admin.message = { tone: 'ok', text: isEdit ? '课时已更新。' : '课时已创建。' };
+        renderCourseAdmin();
+        loadAdminLessons(true);
+        loadServerCourse(true);
+      })
+      .catch(function (err) {
+        admin.busy = false;
+        admin.message = { tone: 'error', text: '保存失败：' + cloudErrorMessage(err) };
+        if (admin.open) renderCourseAdmin();
+      });
+  }
+
+  function deleteAdminLesson(lessonId) {
+    var admin = app.courseAdmin;
+    if (admin.busy || !isCloudAdmin()) return;
+    var target = null;
+    admin.items.forEach(function (item) {
+      if (item && item.id === lessonId) target = item;
+    });
+    if (!target) return;
+    if (!window.confirm('确定删除在线课时「' + target.title + '」吗？删除后无法恢复。')) return;
+    admin.busy = true;
+    admin.message = null;
+    renderCourseAdmin();
+    cloudRequest('DELETE', '/api/admin/lessons/' + encodeURIComponent(lessonId), undefined, { auth: true })
+      .then(function () {
+        admin.busy = false;
+        admin.message = { tone: 'ok', text: '课时已删除。' };
+        if (app.courseLessonId === lessonId) app.courseLessonId = null;
+        renderCourseAdmin();
+        loadAdminLessons(true);
+        loadServerCourse(true);
+      })
+      .catch(function (err) {
+        admin.busy = false;
+        admin.message = { tone: 'error', text: '删除失败：' + cloudErrorMessage(err) };
+        if (admin.open) renderCourseAdmin();
+      });
+  }
+
+  function syncAdminFormInput(target) {
+    var form = app.courseAdmin.form;
+    if (!form || !target) return false;
+    var field = target.dataset.adminField;
+    if (field) {
+      if (field === 'published') form.published = !!target.checked;
+      else if (field === 'id') form.id = target.value;
+      else if (field === 'order') form.order = target.value;
+      else if (field === 'tags') form.tagsText = target.value;
+      else if (field === 'title' || field === 'date' || field === 'summary') form[field] = target.value;
+      return true;
+    }
+    if (target.dataset.adminBlock === undefined) return false;
+    var blockIndex = parseInt(target.dataset.adminBlock, 10);
+    if (!isFinite(blockIndex) || blockIndex < 0) return false;
+    var block = form.blocks[blockIndex];
+    if (!block) return false;
+    if (target.dataset.adminBlockField) {
+      var blockField = target.dataset.adminBlockField;
+      if (blockField === 'id' || blockField === 'title' || blockField === 'paragraphsText') {
+        block[blockField] = target.value;
+        return true;
+      }
+    }
+    if (target.dataset.adminItem !== undefined && target.dataset.adminItemField) {
+      var itemIndex = parseInt(target.dataset.adminItem, 10);
+      var item = Array.isArray(block.items) ? block.items[itemIndex] : null;
+      if (!item) return false;
+      item[target.dataset.adminItemField] = target.value;
+      return true;
+    }
+    if (target.dataset.adminQuestion !== undefined && target.dataset.adminQuestionField) {
+      var qIndex = parseInt(target.dataset.adminQuestion, 10);
+      var question = Array.isArray(block.questions) ? block.questions[qIndex] : null;
+      if (!question) return false;
+      question[target.dataset.adminQuestionField] = target.value;
+      return true;
+    }
+    return false;
+  }
+
+  function syncAdminFormChange(target) {
+    var form = app.courseAdmin.form;
+    if (!form || !target) return false;
+    if (target.dataset.adminBlockType !== undefined) {
+      var blockIndex = parseInt(target.dataset.adminBlockType, 10);
+      var block = form.blocks[blockIndex];
+      if (!block) return false;
+      var newType = target.value;
+      if (!ADMIN_BLOCK_LABELS[newType] || block.type === newType) return true;
+      var others = form.blocks.filter(function (_, index) {
+        return index !== blockIndex;
+      });
+      var replacement = adminNewBlock(newType, others);
+      if (block.id) replacement.id = block.id;
+      if (block.title) replacement.title = block.title;
+      form.blocks[blockIndex] = replacement;
+      renderCourseAdmin();
+      return true;
+    }
+    return false;
+  }
+
   function renderCourse() {
     var root = $('#course-app');
     if (!root) return;
+    if (app.courseAdmin.open) {
+      if (isCloudAdmin()) {
+        renderCourseAdmin();
+        return;
+      }
+      app.courseAdmin.open = false;
+    }
     if (!COURSE || !COURSE_LESSONS.length) {
       app.courseLessonId = null;
       root.innerHTML =
@@ -1896,6 +2695,131 @@
 
   function onCourseClick(event) {
     if (!event.target || !event.target.closest) return;
+    if (event.target.closest('#course-admin-open')) {
+      openCourseAdmin();
+      return;
+    }
+    if (event.target.closest('#course-admin-back')) {
+      app.courseAdmin.open = false;
+      app.courseAdmin.form = null;
+      app.courseAdmin.message = null;
+      renderCourse();
+      return;
+    }
+    if (event.target.closest('#course-admin-reload')) {
+      loadAdminLessons(true);
+      return;
+    }
+    if (event.target.closest('#course-admin-new')) {
+      if (!isCloudAdmin()) return;
+      app.courseAdmin.form = adminNewForm();
+      app.courseAdmin.message = null;
+      renderCourseAdmin();
+      return;
+    }
+    if (event.target.closest('#course-admin-cancel')) {
+      if (!isCloudAdmin()) return;
+      app.courseAdmin.form = null;
+      app.courseAdmin.message = null;
+      renderCourseAdmin();
+      return;
+    }
+    var adminEdit = event.target.closest('[data-admin-edit]');
+    if (adminEdit) {
+      if (!isCloudAdmin()) return;
+      var editId = adminEdit.dataset.adminEdit;
+      var editLesson = null;
+      app.courseAdmin.items.forEach(function (item) {
+        if (item && item.id === editId) editLesson = item;
+      });
+      if (editLesson) {
+        app.courseAdmin.form = adminFormFromLesson(editLesson);
+        app.courseAdmin.message = null;
+        renderCourseAdmin();
+      }
+      return;
+    }
+    var adminDelete = event.target.closest('[data-admin-delete]');
+    if (adminDelete) {
+      deleteAdminLesson(adminDelete.dataset.adminDelete);
+      return;
+    }
+    var adminAddBlock = event.target.closest('[data-admin-add-block]');
+    if (adminAddBlock) {
+      var addForm = app.courseAdmin.form;
+      if (!isCloudAdmin() || !addForm) return;
+      addForm.blocks = Array.isArray(addForm.blocks) ? addForm.blocks : [];
+      addForm.blocks.push(adminNewBlock(adminAddBlock.dataset.adminAddBlock, addForm.blocks));
+      app.courseAdmin.message = null;
+      renderCourseAdmin();
+      return;
+    }
+    var adminRemoveBlock = event.target.closest('[data-admin-remove-block]');
+    if (adminRemoveBlock) {
+      var removeForm = app.courseAdmin.form;
+      if (!isCloudAdmin() || !removeForm) return;
+      var blockIdx = parseInt(adminRemoveBlock.dataset.adminRemoveBlock, 10);
+      if (isFinite(blockIdx) && Array.isArray(removeForm.blocks) && removeForm.blocks[blockIdx]) {
+        removeForm.blocks.splice(blockIdx, 1);
+        app.courseAdmin.message = null;
+        renderCourseAdmin();
+      }
+      return;
+    }
+    var adminAddItem = event.target.closest('[data-admin-add-item]');
+    if (adminAddItem) {
+      var itemForm = app.courseAdmin.form;
+      if (!isCloudAdmin() || !itemForm) return;
+      var itemBlockIdx = parseInt(adminAddItem.dataset.adminAddItem, 10);
+      var itemBlock = isFinite(itemBlockIdx) && Array.isArray(itemForm.blocks) ? itemForm.blocks[itemBlockIdx] : null;
+      if (itemBlock && Array.isArray(itemBlock.items)) {
+        itemBlock.items.push(adminNewItem(itemBlock.type, itemBlock.items));
+        app.courseAdmin.message = null;
+        renderCourseAdmin();
+      }
+      return;
+    }
+    var adminRemoveItem = event.target.closest('[data-admin-remove-item]');
+    if (adminRemoveItem) {
+      var remItemForm = app.courseAdmin.form;
+      if (!isCloudAdmin() || !remItemForm) return;
+      var remItemParts = String(adminRemoveItem.dataset.adminRemoveItem || '').split(':');
+      var remItemBlock = Array.isArray(remItemForm.blocks) ? remItemForm.blocks[parseInt(remItemParts[0], 10)] : null;
+      var remItemIdx = parseInt(remItemParts[1], 10);
+      if (remItemBlock && Array.isArray(remItemBlock.items) && isFinite(remItemIdx) && remItemBlock.items[remItemIdx] !== undefined) {
+        remItemBlock.items.splice(remItemIdx, 1);
+        app.courseAdmin.message = null;
+        renderCourseAdmin();
+      }
+      return;
+    }
+    var adminAddQuestion = event.target.closest('[data-admin-add-question]');
+    if (adminAddQuestion) {
+      var qForm = app.courseAdmin.form;
+      if (!isCloudAdmin() || !qForm) return;
+      var qBlockIdx = parseInt(adminAddQuestion.dataset.adminAddQuestion, 10);
+      var qBlock = isFinite(qBlockIdx) && Array.isArray(qForm.blocks) ? qForm.blocks[qBlockIdx] : null;
+      if (qBlock && Array.isArray(qBlock.questions)) {
+        qBlock.questions.push(adminNewQuestion(qBlock.questions));
+        app.courseAdmin.message = null;
+        renderCourseAdmin();
+      }
+      return;
+    }
+    var adminRemoveQuestion = event.target.closest('[data-admin-remove-question]');
+    if (adminRemoveQuestion) {
+      var remQForm = app.courseAdmin.form;
+      if (!isCloudAdmin() || !remQForm) return;
+      var remQParts = String(adminRemoveQuestion.dataset.adminRemoveQuestion || '').split(':');
+      var remQBlock = Array.isArray(remQForm.blocks) ? remQForm.blocks[parseInt(remQParts[0], 10)] : null;
+      var remQIdx = parseInt(remQParts[1], 10);
+      if (remQBlock && Array.isArray(remQBlock.questions) && isFinite(remQIdx) && remQBlock.questions[remQIdx] !== undefined) {
+        remQBlock.questions.splice(remQIdx, 1);
+        app.courseAdmin.message = null;
+        renderCourseAdmin();
+      }
+      return;
+    }
     var continueBtn = event.target.closest('#course-continue, [data-course-continue]');
     if (continueBtn) {
       var next = courseContinueTarget();
@@ -1956,6 +2880,24 @@
     if (event.target && event.target.id === 'course-search') {
       app.courseQuery = event.target.value || '';
       updateCourseList();
+      return;
+    }
+    syncAdminFormInput(event.target);
+  }
+
+  function onCourseChange(event) {
+    if (!event.target) return;
+    if (event.target.dataset && event.target.dataset.adminBlockType !== undefined) {
+      syncAdminFormChange(event.target);
+      return;
+    }
+    syncAdminFormInput(event.target);
+  }
+
+  function onCourseSubmit(event) {
+    if (event.target && event.target.id === 'course-admin-form') {
+      event.preventDefault();
+      saveAdminLesson();
     }
   }
 
@@ -5519,6 +6461,55 @@
     };
   }
 
+  function resetSocialState() {
+    var s = app.social;
+    s.loaded = false;
+    s.loading = false;
+    s.error = '';
+    s.message = null;
+    s.searchQuery = '';
+    s.searchResults = [];
+    s.searchLoading = false;
+    s.searchError = '';
+    s.searched = false;
+    s.requests = [];
+    s.friends = [];
+    s.classes = [];
+    s.activeClassId = null;
+    s.actionBusy = '';
+    s.classNameInput = '';
+    s.inviteCodeInput = '';
+  }
+
+  function resetCloudBoard() {
+    var b = app.cloudBoard;
+    b.seq += 1;
+    b.loading = false;
+    b.error = '';
+    b.items = [];
+    b.loadedMode = null;
+    b.loadedKey = '';
+    b.errorKey = '';
+    b.classId = null;
+    b.className = '';
+  }
+
+  function resetCourseAdminState() {
+    var c = app.courseAdmin;
+    c.open = false;
+    c.loading = false;
+    c.error = '';
+    c.message = null;
+    c.items = [];
+    c.staticLessons = [];
+    c.form = null;
+    c.busy = false;
+  }
+
+  function isCloudAdmin() {
+    return isCloudLoggedIn() && !!(cloud.user && cloud.user.isAdmin);
+  }
+
   function loadCloud() {
     var fresh = defaultCloud();
     try {
@@ -5534,7 +6525,11 @@
         typeof parsed.user.username === 'string' &&
         parsed.user.username
       ) {
-        fresh.user = { id: parsed.user.id || 0, username: parsed.user.username.slice(0, 40) };
+        fresh.user = {
+          id: parsed.user.id || 0,
+          username: parsed.user.username.slice(0, 40),
+          isAdmin: !!parsed.user.isAdmin
+        };
       }
       fresh.expiresAt = typeof parsed.expiresAt === 'string' ? parsed.expiresAt : '';
       fresh.lastSyncAt = typeof parsed.lastSyncAt === 'string' ? parsed.lastSyncAt : '';
@@ -5909,16 +6904,24 @@
           throw makeCloudError('服务器返回的登录数据不完整。', 0, 'format');
         }
         cloud.token = data.token;
-        cloud.user = { id: data.user.id || 0, username: data.user.username };
+        cloud.user = {
+          id: data.user.id || 0,
+          username: data.user.username,
+          isAdmin: !!data.user.isAdmin
+        };
         cloud.expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : '';
         cloud.lastSyncAt = '';
         cloud.syncVersion = 0;
         cloud.busy = false;
         cloud.autoMessage = '';
         app.cloudForm.username = '';
+        resetSocialState();
+        resetCloudBoard();
         saveCloud();
         setCloudMessage('ok', (mode === 'register' ? '注册成功，已登录：' : '登录成功：') + cloud.user.username);
         renderProgress();
+        if (app.view === 'course') renderCourse();
+        else if (isCloudAdmin()) renderCourse();
       })
       .catch(function (err) {
         cloud.busy = false;
@@ -5930,15 +6933,14 @@
   function finishCloudLogout(message, tone) {
     clearCloudSessionLocal();
     cloud.busy = false;
-    app.cloudBoard.seq += 1;
-    app.cloudBoard.loading = false;
-    app.cloudBoard.error = '';
-    app.cloudBoard.items = [];
-    app.cloudBoard.loadedMode = null;
+    resetSocialState();
+    resetCloudBoard();
+    resetCourseAdminState();
     app.cloudForm.username = '';
     saveCloud();
     setCloudMessage(tone || 'ok', message);
     renderProgress();
+    renderCourse();
   }
 
   function cloudLogout() {
@@ -6128,11 +7130,7 @@
     app.chartRevealed = {};
     app.leaderboardFilter = 'all';
     app.practiceScreen = 'setup';
-    app.cloudBoard.seq += 1;
-    app.cloudBoard.loading = false;
-    app.cloudBoard.error = '';
-    app.cloudBoard.items = [];
-    app.cloudBoard.loadedMode = null;
+    resetCloudBoard();
     cloud.busy = false;
     cloud.autoMessage = '';
     cloud.lastSyncAt =
@@ -6146,7 +7144,6 @@
     updateSoundUI();
     renderPracticeSettings();
     syncPracticeScreen();
-    if (app.leaderboardScope === 'global') ensureGlobalLeaderboard(true);
     renderProgress();
     renderCourse();
   }
@@ -6209,35 +7206,125 @@
       });
   }
 
-  function ensureGlobalLeaderboard(force) {
-    var mode = app.leaderboardFilter;
-    if (mode !== 'all' && CATEGORY_ORDER.indexOf(mode) === -1) mode = 'all';
-    if (!force && app.cloudBoard.loadedMode === mode && !app.cloudBoard.error) return;
-    loadGlobalLeaderboard(mode);
+  function leaderboardScopeValue() {
+    var scope = app.leaderboardScope;
+    return scope === 'global' || scope === 'friends' || scope === 'class' ? scope : 'personal';
   }
 
-  function loadGlobalLeaderboard(mode) {
-    var seq = app.cloudBoard.seq + 1;
-    app.cloudBoard.seq = seq;
-    app.cloudBoard.mode = mode;
-    app.cloudBoard.loading = true;
-    app.cloudBoard.error = '';
-    app.cloudBoard.loadedMode = null;
-    cloudRequest('GET', '/api/leaderboard?mode=' + encodeURIComponent(mode))
+  function leaderboardModeValue() {
+    var mode = app.leaderboardFilter;
+    if (mode !== 'all' && CATEGORY_ORDER.indexOf(mode) === -1) {
+      mode = 'all';
+      app.leaderboardFilter = 'all';
+    }
+    return mode;
+  }
+
+  function leaderboardBoardKey(scope, mode, classId) {
+    return scope + '|' + mode + '|' + (scope === 'class' ? String(classId || '') : '');
+  }
+
+  function activeClass() {
+    var social = app.social;
+    if (!social.classes || !social.classes.length) return null;
+    var found = null;
+    if (social.activeClassId !== null && social.activeClassId !== undefined) {
+      social.classes.forEach(function (item) {
+        if (String(item.id) === String(social.activeClassId)) found = item;
+      });
+    }
+    if (!found) found = social.classes[0];
+    social.activeClassId = found ? found.id : null;
+    return found;
+  }
+
+  function ensureLeaderboard(force) {
+    var scope = leaderboardScopeValue();
+    if (scope === 'personal') return;
+    if ((scope === 'friends' || scope === 'class') && !isCloudLoggedIn()) return;
+    var mode = leaderboardModeValue();
+    var board = app.cloudBoard;
+    if (scope === 'class') {
+      if (!app.social.loaded) {
+        if (!app.social.loading && !app.social.error) ensureSocialLoaded(false);
+        return;
+      }
+      var cls = activeClass();
+      if (!cls) {
+        if (board.scope !== 'class' || board.loading || board.items.length || board.error) {
+          board.seq += 1;
+          board.scope = 'class';
+          board.mode = mode;
+          board.classId = null;
+          board.className = '';
+          board.loading = false;
+          board.error = '';
+          board.items = [];
+          board.loadedMode = null;
+          board.loadedKey = '';
+          board.errorKey = '';
+        }
+        return;
+      }
+      var classKey = leaderboardBoardKey('class', mode, cls.id);
+      if (!force) {
+        if (board.loading) return;
+        if (board.loadedKey === classKey || board.errorKey === classKey) return;
+      }
+      loadLeaderboard('class', mode, cls.id, cls.name || '');
+      return;
+    }
+    var key = leaderboardBoardKey(scope, mode, null);
+    if (!force) {
+      if (board.loading) return;
+      if (board.loadedKey === key || board.errorKey === key) return;
+    }
+    loadLeaderboard(scope, mode, null, '');
+  }
+
+  function ensureGlobalLeaderboard(force) {
+    ensureLeaderboard(force);
+  }
+
+  function loadLeaderboard(scope, mode, classId, className) {
+    var board = app.cloudBoard;
+    var seq = board.seq + 1;
+    board.seq = seq;
+    board.scope = scope;
+    board.mode = mode;
+    board.classId = classId !== null && classId !== undefined ? String(classId) : null;
+    board.className = className || '';
+    board.loading = true;
+    board.error = '';
+    board.items = [];
+    board.loadedMode = null;
+    board.loadedKey = '';
+    board.errorKey = '';
+    var key = leaderboardBoardKey(scope, mode, board.classId);
+    var path = '/api/leaderboard?mode=' + encodeURIComponent(mode);
+    if (scope === 'friends') path += '&scope=friends';
+    else if (scope === 'class') path += '&scope=class&classId=' + encodeURIComponent(board.classId || '');
+    cloudRequest('GET', path, undefined, { auth: scope !== 'global' })
       .then(function (data) {
         if (seq !== app.cloudBoard.seq) return;
-        app.cloudBoard.items = data && Array.isArray(data.items) ? data.items.slice(0, 20) : [];
-        app.cloudBoard.loading = false;
-        app.cloudBoard.error = '';
-        app.cloudBoard.loadedMode = mode;
+        var b = app.cloudBoard;
+        b.items = data && Array.isArray(data.items) ? data.items.slice(0, 20) : [];
+        b.loading = false;
+        b.error = '';
+        b.loadedMode = mode;
+        b.loadedKey = key;
+        if (data && typeof data.className === 'string' && data.className) b.className = data.className;
+        if (data && data.classId !== undefined && data.classId !== null) b.classId = String(data.classId);
         if (app.view === 'progress') renderProgress();
       })
       .catch(function (err) {
         if (seq !== app.cloudBoard.seq) return;
-        app.cloudBoard.items = [];
-        app.cloudBoard.loading = false;
-        app.cloudBoard.error = cloudErrorMessage(err);
-        app.cloudBoard.loadedMode = null;
+        var b = app.cloudBoard;
+        b.items = [];
+        b.loading = false;
+        b.error = cloudErrorMessage(err);
+        b.loadedMode = null;
+        b.errorKey = key;
         if (app.view === 'progress') renderProgress();
       });
   }
@@ -6257,10 +7344,51 @@
     );
   }
 
-  function renderGlobalLeaderboard() {
+  function renderServerLeaderboard(scope) {
     var board = app.cloudBoard;
-    var filter = app.leaderboardFilter;
-    if (filter !== 'all' && CATEGORY_ORDER.indexOf(filter) === -1) filter = 'all';
+    var filter = leaderboardModeValue();
+    var label = scope === 'friends' ? '好友' : scope === 'class' ? '班级' : '全站';
+    var title = scope === 'friends' ? '好友排行榜' : scope === 'class' ? '班级排行榜' : '全站排行榜';
+    var cls = scope === 'class' ? activeClass() : null;
+    var html = '';
+    if (scope === 'class' && app.social.classes.length) {
+      var options = app.social.classes
+        .map(function (item) {
+          var selected = cls && String(cls.id) === String(item.id);
+          return (
+            '<option value="' + escAttr(String(item.id)) + '"' + (selected ? ' selected' : '') + '>' +
+            esc(item.name) + '（' + esc(String(item.memberCount || 1)) + ' 人）</option>'
+          );
+        })
+        .join('');
+      html +=
+        '<div class="leaderboard-class-bar"><label for="leaderboard-class-select">当前班级</label>' +
+        '<select id="leaderboard-class-select" aria-label="切换班级">' + options + '</select></div>';
+    }
+    if (scope !== 'global' && !isCloudLoggedIn()) {
+      return (
+        html +
+        '<div class="empty-state"><strong>' + title + '需要登录</strong>请先在上方「云端账号」登录，再查看' +
+        label + '排行榜。</div>'
+      );
+    }
+    if (scope === 'class' && !cls) {
+      if (app.social.loading || !app.social.loaded) {
+        return html + '<div class="empty-state cloud-loading"><strong>正在加载班级信息…</strong>请稍候。</div>';
+      }
+      if (app.social.error) {
+        return (
+          html +
+          '<div class="empty-state cloud-error"><strong>无法加载班级信息</strong>' + esc(app.social.error) +
+          '<div><button type="button" class="btn btn-soft btn-xs" id="social-retry">重试</button></div></div>'
+        );
+      }
+      return (
+        html +
+        '<div class="empty-state"><strong>还没有加入班级</strong>在下方「我的班级」创建或加入班级后，再来查看班级排行榜。</div>'
+      );
+    }
+
     var chips =
       '<button type="button" class="filter-chip' + (filter === 'all' ? ' is-active' : '') +
       '" data-leaderboard="all" aria-pressed="' + (filter === 'all') + '">全部</button>';
@@ -6270,39 +7398,700 @@
         '" data-leaderboard="' + category + '" aria-pressed="' + (filter === category) + '">' +
         esc(categoryLabel(category)) + '</button>';
     });
-
-    var html =
-      '<div class="rank-filters" role="group" aria-label="全站排行榜筛选">' + chips + '</div>';
+    html += '<div class="rank-filters" role="group" aria-label="' + escAttr(label + '排行榜筛选') + '">' + chips + '</div>';
 
     if (board.loading) {
       html +=
-        '<div class="empty-state cloud-loading"><strong>正在加载全站排行榜…</strong>正在读取公开成绩，请稍候。</div>';
+        '<div class="empty-state cloud-loading"><strong>正在加载' + label + '排行榜…</strong>' +
+        (scope === 'global' ? '正在读取公开成绩，请稍候。' : '正在读取成员最好成绩，请稍候。') + '</div>';
       return html;
     }
     if (board.error) {
       html +=
-        '<div class="empty-state cloud-error"><strong>无法加载全站排行榜</strong>' + esc(board.error) +
+        '<div class="empty-state cloud-error"><strong>无法加载' + label + '排行榜</strong>' + esc(board.error) +
         '<div><button type="button" class="btn btn-soft btn-xs" id="cloud-leaderboard-retry">重试</button></div></div>';
       return html;
     }
     if (!board.items.length) {
-      html +=
-        '<div class="empty-state"><strong>全站还没有成绩</strong>登录云端账号并完成一组练习后，成绩会自动提交到这里。</div>';
+      var strongText = scope === 'global' ? '全站还没有成绩' : label + '榜还没有成绩';
+      var hintText =
+        scope === 'global'
+          ? '登录云端账号并完成一组练习后，成绩会自动提交到这里。'
+          : scope === 'friends'
+            ? '完成一组练习后，你的成绩会和好友一起展示在这里。'
+            : '班级成员完成练习后，成绩会自动提交到这里。';
+      html += '<div class="empty-state"><strong>' + strongText + '</strong>' + hintText + '</div>';
       return html;
     }
-
     var rows = board.items
       .map(function (item, index) {
         return globalRankRow(item, index + 1);
       })
       .join('');
     html +=
-      '<div class="rank-group global-rank-group" data-category="' + escAttr(filter) + '">' +
+      '<div class="rank-group global-rank-group" data-category="' + escAttr(filter) + '" data-scope="' + escAttr(scope) + '">' +
       '<div class="rank-group-head"><strong>' + esc(filter === 'all' ? '全部模式' : categoryLabel(filter)) + '</strong>' +
       '<span>Top ' + board.items.length + ' · 每用户取最好成绩</span></div>' +
       '<ol class="rank-list global-rank-list">' + rows + '</ol>' +
       '</div>';
     return html;
+  }
+
+  function renderGlobalLeaderboard() {
+    return renderServerLeaderboard('global');
+  }
+
+  function ensureSocialLoaded(force) {
+    if (!isCloudLoggedIn()) return;
+    var social = app.social;
+    if (social.loading) return;
+    if (!force && social.loaded) return;
+    social.loading = true;
+    social.error = '';
+    Promise.all([
+      cloudRequest('GET', '/api/friends/requests', undefined, { auth: true }),
+      cloudRequest('GET', '/api/friends', undefined, { auth: true }),
+      cloudRequest('GET', '/api/classes', undefined, { auth: true })
+    ])
+      .then(function (results) {
+        social.loading = false;
+        social.loaded = true;
+        social.error = '';
+        social.requests =
+          results[0] && Array.isArray(results[0].requests) ? results[0].requests : [];
+        social.friends = results[1] && Array.isArray(results[1].friends) ? results[1].friends : [];
+        social.classes = results[2] && Array.isArray(results[2].classes) ? results[2].classes : [];
+        activeClass();
+        if (app.view === 'progress') renderProgress();
+      })
+      .catch(function (err) {
+        social.loading = false;
+        social.loaded = true;
+        social.error = cloudErrorMessage(err);
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function reloadSocialData() {
+    var social = app.social;
+    social.loaded = false;
+    social.loading = false;
+    social.error = '';
+    ensureSocialLoaded(true);
+    if (app.view === 'progress') renderProgress();
+  }
+
+  function invalidateLeaderboardBoards() {
+    var board = app.cloudBoard;
+    board.seq += 1;
+    board.loading = false;
+    board.error = '';
+    board.items = [];
+    board.loadedMode = null;
+    board.loadedKey = '';
+    board.errorKey = '';
+  }
+
+  function setSocialMessage(tone, text) {
+    app.social.message = text ? { tone: tone || 'info', text: text } : null;
+  }
+
+  function socialSearchUsers() {
+    if (!isCloudLoggedIn()) return;
+    var social = app.social;
+    var keyword = String(social.searchQuery || '').trim();
+    social.searched = true;
+    if (!keyword) {
+      social.searchResults = [];
+      social.searchError = '请输入要搜索的用户名。';
+      social.searchLoading = false;
+      renderProgress();
+      return;
+    }
+    social.searchLoading = true;
+    social.searchError = '';
+    social.searchResults = [];
+    renderProgress();
+    cloudRequest('GET', '/api/users/search?q=' + encodeURIComponent(keyword), undefined, { auth: true })
+      .then(function (data) {
+        social.searchLoading = false;
+        if (String(social.searchQuery || '').trim() !== keyword) {
+          renderProgress();
+          return;
+        }
+        social.searchResults = data && Array.isArray(data.items) ? data.items : [];
+        if (app.view === 'progress') renderProgress();
+      })
+      .catch(function (err) {
+        social.searchLoading = false;
+        social.searchError = cloudErrorMessage(err);
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function sendFriendRequest(username) {
+    var social = app.social;
+    if (social.actionBusy || !username) return;
+    social.actionBusy = 'friend-add:' + username;
+    setSocialMessage(null, '');
+    renderProgress();
+    cloudRequest('POST', '/api/friends/requests', { username: username }, { auth: true })
+      .then(function () {
+        social.actionBusy = '';
+        social.searchResults = social.searchResults.map(function (item) {
+          return item && item.username === username ? Object.assign({}, item, { relation: 'pending_out' }) : item;
+        });
+        setSocialMessage('ok', '已向「' + username + '」发送好友申请。');
+        invalidateLeaderboardBoards();
+        reloadSocialData();
+      })
+      .catch(function (err) {
+        social.actionBusy = '';
+        setSocialMessage('error', cloudErrorMessage(err));
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function handleFriendRequest(requestId, action) {
+    var social = app.social;
+    if (social.actionBusy || !requestId) return;
+    social.actionBusy = 'friend-' + action + ':' + requestId;
+    setSocialMessage(null, '');
+    var target = null;
+    social.requests.forEach(function (item) {
+      if (item && String(item.id) === String(requestId)) target = item;
+    });
+    var path = '/api/friends/requests/' + encodeURIComponent(String(requestId)) + '/' + action;
+    renderProgress();
+    cloudRequest('POST', path, undefined, { auth: true })
+      .then(function () {
+        social.actionBusy = '';
+        if (action === 'accept' && target && target.from) {
+          setSocialMessage('ok', '已同意，和「' + target.from.username + '」成为好友。');
+        } else {
+          setSocialMessage('ok', '已拒绝好友申请。');
+        }
+        invalidateLeaderboardBoards();
+        reloadSocialData();
+      })
+      .catch(function (err) {
+        social.actionBusy = '';
+        setSocialMessage('error', cloudErrorMessage(err));
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function deleteFriend(friendId) {
+    var social = app.social;
+    if (social.actionBusy || !friendId) return;
+    var friend = null;
+    social.friends.forEach(function (item) {
+      if (item && String(item.id) === String(friendId)) friend = item;
+    });
+    if (!friend) return;
+    if (!window.confirm('确定删除好友「' + friend.username + '」吗？')) return;
+    social.actionBusy = 'friend-delete:' + friendId;
+    setSocialMessage(null, '');
+    renderProgress();
+    cloudRequest('DELETE', '/api/friends/' + encodeURIComponent(String(friendId)), undefined, { auth: true })
+      .then(function () {
+        social.actionBusy = '';
+        setSocialMessage('ok', '已删除好友「' + friend.username + '」。');
+        invalidateLeaderboardBoards();
+        reloadSocialData();
+      })
+      .catch(function (err) {
+        social.actionBusy = '';
+        setSocialMessage('error', cloudErrorMessage(err));
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function createClass() {
+    var social = app.social;
+    if (social.actionBusy) return;
+    var name = String(social.classNameInput || '').trim();
+    if (!name) {
+      setSocialMessage('error', '请输入班级名称。');
+      renderProgress();
+      return;
+    }
+    social.actionBusy = 'class-create';
+    setSocialMessage(null, '');
+    renderProgress();
+    cloudRequest('POST', '/api/classes', { name: name }, { auth: true })
+      .then(function (data) {
+        social.actionBusy = '';
+        social.classNameInput = '';
+        var created = data && data.class ? data.class : null;
+        if (created) {
+          social.activeClassId = created.id;
+          setSocialMessage('ok', '班级已创建，邀请码：' + (created.inviteCode || '') + '。');
+        } else {
+          setSocialMessage('ok', '班级已创建。');
+        }
+        invalidateLeaderboardBoards();
+        reloadSocialData();
+      })
+      .catch(function (err) {
+        social.actionBusy = '';
+        setSocialMessage('error', cloudErrorMessage(err));
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function joinClass() {
+    var social = app.social;
+    if (social.actionBusy) return;
+    var code = String(social.inviteCodeInput || '').trim().toUpperCase();
+    if (!code) {
+      setSocialMessage('error', '请输入班级邀请码。');
+      renderProgress();
+      return;
+    }
+    social.actionBusy = 'class-join';
+    setSocialMessage(null, '');
+    renderProgress();
+    cloudRequest('POST', '/api/classes/join', { inviteCode: code }, { auth: true })
+      .then(function (data) {
+        social.actionBusy = '';
+        social.inviteCodeInput = '';
+        var cls = data && data.class ? data.class : null;
+        if (cls) {
+          social.activeClassId = cls.id;
+          setSocialMessage(
+            'ok',
+            data && data.alreadyMember
+              ? '你已经在该班级「' + cls.name + '」中。'
+              : '已加入班级「' + cls.name + '」。'
+          );
+        } else {
+          setSocialMessage('ok', '已加入班级。');
+        }
+        invalidateLeaderboardBoards();
+        reloadSocialData();
+      })
+      .catch(function (err) {
+        social.actionBusy = '';
+        setSocialMessage('error', cloudErrorMessage(err));
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function leaveClass(classId) {
+    var social = app.social;
+    if (social.actionBusy || !classId) return;
+    var cls = null;
+    social.classes.forEach(function (item) {
+      if (item && String(item.id) === String(classId)) cls = item;
+    });
+    if (!cls) return;
+    var prompt = cls.isOwner
+      ? '你是班级「' + cls.name + '」的创建者，退出将解散班级并移除所有成员，确定吗？'
+      : '确定退出班级「' + cls.name + '」吗？';
+    if (!window.confirm(prompt)) return;
+    social.actionBusy = 'class-leave:' + classId;
+    setSocialMessage(null, '');
+    renderProgress();
+    cloudRequest('POST', '/api/classes/' + encodeURIComponent(String(classId)) + '/leave', undefined, { auth: true })
+      .then(function (data) {
+        social.actionBusy = '';
+        if (String(social.activeClassId) === String(classId)) social.activeClassId = null;
+        setSocialMessage('ok', data && data.dissolved ? '班级已解散。' : '已退出班级「' + cls.name + '」。');
+        invalidateLeaderboardBoards();
+        reloadSocialData();
+      })
+      .catch(function (err) {
+        social.actionBusy = '';
+        setSocialMessage('error', cloudErrorMessage(err));
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function selectClassForBoard(classId) {
+    var social = app.social;
+    var cls = null;
+    social.classes.forEach(function (item) {
+      if (item && String(item.id) === String(classId)) cls = item;
+    });
+    if (!cls) return;
+    social.activeClassId = cls.id;
+    app.leaderboardScope = 'class';
+    invalidateLeaderboardBoards();
+    renderProgress();
+  }
+
+  function fallbackCopyText(text) {
+    try {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      document.body.removeChild(area);
+    } catch (err) {
+      /* 忽略降级复制失败 */
+    }
+  }
+
+  function copyInviteCode(code) {
+    if (!code) return;
+    var done = function () {
+      toast('邀请码已复制：' + code);
+    };
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(code).then(done, function () {
+          fallbackCopyText(code);
+          done();
+        });
+        return;
+      }
+      fallbackCopyText(code);
+      done();
+    } catch (err) {
+      fallbackCopyText(code);
+      done();
+    }
+  }
+
+  function renderSocialMessage() {
+    var message = app.social.message;
+    if (!message || !message.text) return '<p class="social-message" id="social-message" role="status"></p>';
+    return (
+      '<p class="social-message is-' + escAttr(message.tone || 'info') + '" id="social-message" role="status">' +
+      esc(message.text) + '</p>'
+    );
+  }
+
+  function renderSocialPanels() {
+    var social = app.social;
+    if (!isCloudLoggedIn()) {
+      return (
+        '<section class="panel progress-panel social-panel" id="social-panel">' +
+        '<div class="panel-head"><div><h2>好友与班级</h2>' +
+        '<p class="panel-sub">登录后可搜索用户、管理好友、创建或加入班级，并查看好友榜与班级榜</p></div></div>' +
+        '<div class="empty-state"><strong>登录后使用好友与班级</strong>请先在上方「云端账号」登录或注册。</div>' +
+        '</section>'
+      );
+    }
+    var messageHTML = renderSocialMessage();
+    var searchHTML = '';
+    if (social.searched) {
+      if (social.searchLoading) {
+        searchHTML = '<div class="social-empty">正在搜索…</div>';
+      } else if (social.searchError) {
+        searchHTML = '<div class="social-empty is-error">' + esc(social.searchError) + '</div>';
+      } else if (!social.searchResults.length) {
+        searchHTML = '<div class="social-empty">没有找到匹配的用户。</div>';
+      } else {
+        searchHTML =
+          '<ul class="friend-search-list" id="friend-search-results">' +
+          social.searchResults
+            .map(function (item) {
+              var relation = item.relation || 'none';
+              var action = '';
+              if (relation === 'friend') {
+                action = '<span class="social-rel is-friend">已是好友</span>';
+              } else if (relation === 'pending_out') {
+                action = '<span class="social-rel">已申请</span>';
+              } else if (relation === 'pending_in') {
+                action = '<span class="social-rel">对方已申请</span>';
+              } else {
+                action =
+                  '<button type="button" class="btn btn-soft btn-xs" data-friend-add="' +
+                  escAttr(item.username) + '"' + (social.actionBusy ? ' disabled' : '') + '>申请好友</button>';
+              }
+              return (
+                '<li class="friend-search-item" data-friend-username="' + escAttr(item.username) + '">' +
+                '<span class="friend-search-name">' + esc(item.username) + '</span>' +
+                '<span class="friend-search-actions">' + action + '</span>' +
+                '</li>'
+              );
+            })
+            .join('') +
+          '</ul>';
+      }
+    }
+    var requestsHTML = social.requests.length
+      ? '<ul class="friend-request-list">' +
+        social.requests
+          .map(function (req) {
+            var fromName = req.from && req.from.username ? req.from.username : '—';
+            return (
+              '<li class="friend-request-item" data-friend-request-id="' + escAttr(String(req.id)) + '">' +
+              '<span class="friend-request-user"><strong>' + esc(fromName) + '</strong>' +
+              '<small>' + esc(formatRecordDate(req.createdAt)) + '</small></span>' +
+              '<span class="friend-request-actions">' +
+              '<button type="button" class="btn btn-primary btn-xs" data-friend-accept="' + escAttr(String(req.id)) + '"' +
+              (social.actionBusy ? ' disabled' : '') + '>同意</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-friend-reject="' + escAttr(String(req.id)) + '"' +
+              (social.actionBusy ? ' disabled' : '') + '>拒绝</button>' +
+              '</span></li>'
+            );
+          })
+          .join('') +
+        '</ul>'
+      : '<div class="social-empty">没有收到新的好友申请。</div>';
+    var friendsHTML = social.friends.length
+      ? '<ul class="friend-list">' +
+        social.friends
+          .map(function (friend) {
+            return (
+              '<li class="friend-item" data-friend-id="' + escAttr(String(friend.id)) + '">' +
+              '<span class="friend-name"><strong>' + esc(friend.username) + '</strong>' +
+              '<small>' + (friend.since ? '成为好友：' + esc(formatRecordDate(friend.since)) : '') + '</small></span>' +
+              '<button type="button" class="btn btn-ghost btn-xs danger-btn" data-friend-delete="' +
+              escAttr(String(friend.id)) + '"' + (social.actionBusy ? ' disabled' : '') + '>删除好友</button>' +
+              '</li>'
+            );
+          })
+          .join('') +
+        '</ul>'
+      : '<div class="social-empty">还没有好友，搜索用户名添加吧。</div>';
+
+    var friendsPanel =
+      '<section class="panel progress-panel social-panel" id="social-panel">' +
+      '<div class="panel-head"><div><h2>好友</h2>' +
+      '<p class="panel-sub">搜索用户名发送好友申请，接受申请后可一起看好友榜</p></div>' +
+      '<span class="social-count">好友 ' + social.friends.length + ' · 待处理 ' + social.requests.length + '</span></div>' +
+      messageHTML;
+    if (social.loading && !social.loaded) {
+      friendsPanel += '<div class="empty-state cloud-loading"><strong>正在加载好友信息…</strong>请稍候。</div>';
+    } else if (social.error) {
+      friendsPanel +=
+        '<div class="empty-state cloud-error"><strong>无法加载好友信息</strong>' + esc(social.error) +
+        '<div><button type="button" class="btn btn-soft btn-xs" id="social-retry">重试</button></div></div>';
+    } else {
+      friendsPanel +=
+        '<form class="friend-search-form" id="friend-search-form" autocomplete="off">' +
+        '<label class="cloud-field social-search-field" for="friend-search-input"><span>搜索用户名</span>' +
+        '<input type="search" id="friend-search-input" maxlength="32" placeholder="输入用户名关键词" value="' +
+        escAttr(social.searchQuery || '') + '" autocomplete="off" spellcheck="false"></label>' +
+        '<button type="submit" class="btn btn-soft" id="friend-search-btn"' +
+        (social.searchLoading ? ' disabled' : '') + '>' + (social.searchLoading ? '搜索中…' : '搜索') + '</button>' +
+        '</form>' +
+        '<div class="friend-search-results-wrap" id="friend-search-results-wrap">' + searchHTML + '</div>' +
+        '<div class="social-columns">' +
+        '<div class="social-block"><h3>收到的好友申请 <span>' + social.requests.length + '</span></h3>' +
+        requestsHTML + '</div>' +
+        '<div class="social-block"><h3>我的好友 <span>' + social.friends.length + '</span></h3>' +
+        friendsHTML + '</div>' +
+        '</div>';
+    }
+    friendsPanel += '</section>';
+
+    var active = activeClass();
+    var classesHTML = '';
+    if (social.classes.length) {
+      classesHTML =
+        '<ul class="class-list">' +
+        social.classes
+          .map(function (cls) {
+            var isActive = active && String(active.id) === String(cls.id) && app.leaderboardScope === 'class';
+            var ownerName = cls.owner && cls.owner.username ? cls.owner.username : '';
+            return (
+              '<li class="class-item' + (isActive ? ' is-active' : '') + '" data-class-id="' + escAttr(String(cls.id)) + '">' +
+              '<div class="class-item-main">' +
+              '<div class="class-item-title"><strong>' + esc(cls.name) + '</strong>' +
+              (cls.isOwner ? '<span class="class-badge">创建者</span>' : '') +
+              '<span class="class-members">' + esc(String(cls.memberCount || 1)) + ' 人</span></div>' +
+              '<div class="class-item-meta"><span>邀请码：<code class="class-invite-code">' + esc(cls.inviteCode) + '</code></span>' +
+              (ownerName ? '<span>创建者：' + esc(ownerName) + '</span>' : '') +
+              '</div>' +
+              '</div>' +
+              '<div class="class-item-actions">' +
+              '<button type="button" class="btn btn-soft btn-xs" data-class-copy="' + escAttr(cls.inviteCode) + '">复制邀请码</button>' +
+              '<button type="button" class="btn btn-soft btn-xs" data-class-view="' + escAttr(String(cls.id)) + '">' +
+              (isActive ? '正在看班级榜' : '看班级榜') + '</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs danger-btn" data-class-leave="' +
+              escAttr(String(cls.id)) + '"' + (social.actionBusy ? ' disabled' : '') + '>' +
+              (cls.isOwner ? '解散班级' : '退出班级') + '</button>' +
+              '</div>' +
+              '</li>'
+            );
+          })
+          .join('') +
+        '</ul>';
+    } else {
+      classesHTML = '<div class="social-empty">还没有加入任何班级。</div>';
+    }
+    var classPanel =
+      '<section class="panel progress-panel class-panel" id="class-panel">' +
+      '<div class="panel-head"><div><h2>我的班级</h2>' +
+      '<p class="panel-sub">创建班级生成唯一邀请码，或输入邀请码加入；可随时切换班级查看班级榜</p></div></div>';
+    if (social.loading && !social.loaded) {
+      classPanel += '<div class="empty-state cloud-loading"><strong>正在加载班级信息…</strong>请稍候。</div>';
+    } else if (social.error) {
+      classPanel +=
+        '<div class="empty-state cloud-error"><strong>无法加载班级信息</strong>' + esc(social.error) +
+        '<div><button type="button" class="btn btn-soft btn-xs" id="class-retry">重试</button></div></div>';
+    } else {
+      classPanel +=
+        '<div class="class-forms">' +
+        '<form class="class-form" id="class-create-form" autocomplete="off">' +
+        '<label class="cloud-field" for="class-name-input"><span>创建班级</span>' +
+        '<input type="text" id="class-name-input" maxlength="40" placeholder="班级名称（最多 40 字）" value="' +
+        escAttr(social.classNameInput || '') + '" autocomplete="off"></label>' +
+        '<button type="submit" class="btn btn-primary" id="class-create-btn"' +
+        (social.actionBusy ? ' disabled' : '') + '>创建班级</button>' +
+        '</form>' +
+        '<form class="class-form" id="class-join-form" autocomplete="off">' +
+        '<label class="cloud-field" for="class-invite-input"><span>加入班级</span>' +
+        '<input type="text" id="class-invite-input" maxlength="16" placeholder="输入 8 位邀请码" value="' +
+        escAttr(social.inviteCodeInput || '') + '" autocomplete="off" spellcheck="false"></label>' +
+        '<button type="submit" class="btn btn-soft" id="class-join-btn"' +
+        (social.actionBusy ? ' disabled' : '') + '>加入班级</button>' +
+        '</form>' +
+        '</div>' +
+        classesHTML;
+    }
+    classPanel += '</section>';
+    return friendsPanel + classPanel;
+  }
+
+  var IMPORT_STORE_KEYS = [
+    'stats',
+    'wrong',
+    'known',
+    'mastery',
+    'reviewQueue',
+    'lessons',
+    'records',
+    'recent',
+    'goal',
+    'srs',
+    'course',
+    'prefs'
+  ];
+
+  function renderBackupPanel() {
+    return (
+      '<div class="panel progress-panel backup-panel" id="backup-panel">' +
+      '<div class="panel-head"><div><h2>学习数据导出 / 导入</h2>' +
+      '<p class="panel-sub">导出当前浏览器的学习数据为 JSON（不含云端登录令牌、密码与 AI 助教 API Key）；导入会覆盖本机学习数据。</p></div></div>' +
+      '<div class="backup-actions">' +
+      '<button type="button" class="btn btn-soft" id="export-data">导出学习数据</button>' +
+      '<button type="button" class="btn btn-soft" id="import-data">导入学习数据</button>' +
+      '<input type="file" id="import-file" accept=".json,application/json" hidden>' +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  function exportLearningData() {
+    try {
+      var payload = {
+        format: 'kanacho-learning-backup',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        data: store
+      };
+      var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var now = new Date();
+      var filename =
+        'kanacho-backup-' + now.getFullYear() + pad2(now.getMonth() + 1) + pad2(now.getDate()) + '-' +
+        pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds()) + '.json';
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(function () {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          /* 忽略释放失败 */
+        }
+      }, 1000);
+      toast('已导出学习数据：' + filename);
+    } catch (err) {
+      toast('导出失败，请稍后重试');
+    }
+  }
+
+  function applyImportedStore(data) {
+    stopTimer();
+    resetSpeechLab();
+    store = loadStore(JSON.stringify(data));
+    saveStore();
+    app.quiz = null;
+    app.flash = null;
+    app.memory = null;
+    app.build = null;
+    app.lesson = null;
+    app.courseLessonId = null;
+    app.courseQuery = '';
+    app.courseTag = '全部';
+    app.vocabReview = null;
+    app.trace = null;
+    app.chartRevealed = {};
+    app.leaderboardFilter = 'all';
+    app.practiceScreen = 'setup';
+    if (app.audioCtx && typeof app.audioCtx.close === 'function') {
+      try {
+        app.audioCtx.close();
+      } catch (err) {
+        /* 忽略音频上下文关闭失败 */
+      }
+    }
+    app.audioCtx = null;
+    invalidateLeaderboardBoards();
+    applyTheme();
+    renderChart();
+    renderGoalCards();
+    renderTraceBoard();
+    updateSoundUI();
+    renderPracticeSettings();
+    syncPracticeScreen();
+    renderProgress();
+    renderCourse();
+    toast('已导入学习数据');
+  }
+
+  function handleImportFile(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var parsed;
+      try {
+        parsed = JSON.parse(String(reader.result || ''));
+      } catch (err) {
+        toast('导入文件不是有效的 JSON');
+        return;
+      }
+      var data =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+        parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
+          ? parsed.data
+          : parsed;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        toast('导入文件格式不正确');
+        return;
+      }
+      var hasLearning = IMPORT_STORE_KEYS.some(function (key) {
+        return Object.prototype.hasOwnProperty.call(data, key);
+      });
+      if (!hasLearning) {
+        toast('不是有效的学习数据文件');
+        return;
+      }
+      if (!window.confirm('导入将覆盖当前浏览器里的全部学习数据，确定继续吗？')) {
+        toast('已取消导入');
+        return;
+      }
+      applyImportedStore(data);
+    };
+    reader.onerror = function () {
+      toast('读取导入文件失败');
+    };
+    reader.readAsText(file);
   }
 
   /* ---------------- Progress ---------------- */
@@ -6333,30 +8122,52 @@
   }
 
   function renderLeaderboard() {
-    var scope = app.leaderboardScope === 'global' ? 'global' : 'personal';
+    var scope = leaderboardScopeValue();
     var records = store.records || [];
     var filter = app.leaderboardFilter;
     if (filter !== 'all' && CATEGORY_ORDER.indexOf(filter) === -1) {
       filter = 'all';
       app.leaderboardFilter = 'all';
     }
+    var titles = {
+      personal: '个人排行榜',
+      global: '全站排行榜',
+      friends: '好友排行榜',
+      class: '班级排行榜'
+    };
+    var subtitles = {
+      personal: '按模式分组，用时从短到长排序，只保存在本机',
+      global: '所有登录用户 · 每用户取最好成绩 · Top 20',
+      friends: '仅好友 · 每用户取最好成绩 · Top 20',
+      class: '班级成员' + (activeClass() ? '「' + activeClass().name + '」' : '') + ' · 每用户取最好成绩 · Top 20'
+    };
+    var tabs = [
+      ['personal', '个人榜'],
+      ['global', '全站榜'],
+      ['friends', '好友榜'],
+      ['class', '班级榜']
+    ];
+    var tabsHTML = tabs
+      .map(function (pair) {
+        var active = scope === pair[0];
+        return (
+          '<button type="button" data-leaderboard-scope="' + pair[0] + '" class="' + (active ? 'is-active' : '') +
+          '" aria-pressed="' + active + '">' + pair[1] + '</button>'
+        );
+      })
+      .join('');
 
     var html =
       '<div class="panel progress-panel leaderboard-panel" id="leaderboard">' +
       '<div class="panel-head leaderboard-head">' +
-      '<div><h2>' + (scope === 'global' ? '全站排行榜' : '个人排行榜') + '</h2>' +
-      '<p class="panel-sub">' +
-      (scope === 'global'
-        ? '所有登录用户 · 每用户取最好成绩 · Top 20'
-        : '按模式分组，用时从短到长排序，只保存在本机') +
-      '</p></div>' +
+      '<div><h2>' + titles[scope] + '</h2>' +
+      '<p class="panel-sub">' + esc(subtitles[scope]) + '</p></div>' +
       '<div class="segmented leaderboard-switch" id="leaderboard-scope" role="group" aria-label="排行榜范围">' +
-      '<button type="button" data-leaderboard-scope="personal" class="' + (scope === 'personal' ? 'is-active' : '') + '" aria-pressed="' + (scope === 'personal') + '">个人榜</button>' +
-      '<button type="button" data-leaderboard-scope="global" class="' + (scope === 'global' ? 'is-active' : '') + '" aria-pressed="' + (scope === 'global') + '">全站榜</button>' +
+      tabsHTML +
       '</div></div>';
 
-    if (scope === 'global') {
-      html += renderGlobalLeaderboard();
+    if (scope !== 'personal') {
+      html += renderServerLeaderboard(scope);
       html += '</div>';
       return html;
     }
@@ -6431,6 +8242,8 @@
   }
 
   function renderProgress() {
+    if (isCloudLoggedIn()) ensureSocialLoaded(false);
+    ensureLeaderboard(false);
     var stats = store.stats;
     var accuracy = stats.total ? Math.round((stats.correct / stats.total) * 100) : null;
     var knownCount = countKnown();
@@ -6471,6 +8284,8 @@
 
     html += renderLeaderboard();
 
+    html += renderSocialPanels();
+
     html +=
       '<div class="panel progress-panel">' +
       '<div class="panel-head">' +
@@ -6502,6 +8317,8 @@
       html += '</div>';
     }
     html += '</div>';
+
+    html += renderBackupPanel();
 
     html +=
       '<div class="panel danger-panel">' +
@@ -6657,10 +8474,11 @@
   function onProgressClick(event) {
     var scopeButton = event.target.closest('[data-leaderboard-scope]');
     if (scopeButton) {
-      var nextScope = scopeButton.dataset.leaderboardScope === 'global' ? 'global' : 'personal';
+      var nextScope = scopeButton.dataset.leaderboardScope;
+      if (nextScope !== 'global' && nextScope !== 'friends' && nextScope !== 'class') nextScope = 'personal';
       if (app.leaderboardScope !== nextScope) {
         app.leaderboardScope = nextScope;
-        if (nextScope === 'global') ensureGlobalLeaderboard(true);
+        if (nextScope !== 'personal') ensureLeaderboard(true);
         renderProgress();
       }
       return;
@@ -6668,13 +8486,62 @@
     var filterButton = event.target.closest('[data-leaderboard]');
     if (filterButton) {
       app.leaderboardFilter = filterButton.dataset.leaderboard;
-      if (app.leaderboardScope === 'global') ensureGlobalLeaderboard(true);
+      if (app.leaderboardScope !== 'personal') ensureLeaderboard(true);
       renderProgress();
       return;
     }
     if (event.target.closest('#cloud-leaderboard-retry')) {
-      ensureGlobalLeaderboard(true);
+      ensureLeaderboard(true);
       renderProgress();
+      return;
+    }
+    if (event.target.closest('#social-retry, #class-retry')) {
+      ensureSocialLoaded(true);
+      renderProgress();
+      return;
+    }
+    var friendAdd = event.target.closest('[data-friend-add]');
+    if (friendAdd) {
+      sendFriendRequest(friendAdd.dataset.friendAdd);
+      return;
+    }
+    var friendAccept = event.target.closest('[data-friend-accept]');
+    if (friendAccept) {
+      handleFriendRequest(friendAccept.dataset.friendAccept, 'accept');
+      return;
+    }
+    var friendReject = event.target.closest('[data-friend-reject]');
+    if (friendReject) {
+      handleFriendRequest(friendReject.dataset.friendReject, 'reject');
+      return;
+    }
+    var friendDelete = event.target.closest('[data-friend-delete]');
+    if (friendDelete) {
+      deleteFriend(friendDelete.dataset.friendDelete);
+      return;
+    }
+    var classCopy = event.target.closest('[data-class-copy]');
+    if (classCopy) {
+      copyInviteCode(classCopy.dataset.classCopy);
+      return;
+    }
+    var classView = event.target.closest('[data-class-view]');
+    if (classView) {
+      selectClassForBoard(classView.dataset.classView);
+      return;
+    }
+    var classLeave = event.target.closest('[data-class-leave]');
+    if (classLeave) {
+      leaveClass(classLeave.dataset.classLeave);
+      return;
+    }
+    if (event.target.closest('#export-data')) {
+      exportLearningData();
+      return;
+    }
+    if (event.target.closest('#import-data')) {
+      var importInput = $('#import-file');
+      if (importInput) importInput.click();
       return;
     }
     if (event.target.closest('#cloud-save-server')) {
@@ -6729,6 +8596,23 @@
     if (!target) return;
     if (target.id === 'cloud-server-url') app.cloudForm.serverUrl = target.value;
     else if (target.id === 'cloud-username') app.cloudForm.username = target.value;
+    else if (target.id === 'friend-search-input') app.social.searchQuery = target.value;
+    else if (target.id === 'class-name-input') app.social.classNameInput = target.value;
+    else if (target.id === 'class-invite-input') app.social.inviteCodeInput = target.value;
+  }
+
+  function onProgressChange(event) {
+    var target = event.target;
+    if (!target) return;
+    if (target.id === 'leaderboard-class-select') {
+      selectClassForBoard(target.value);
+      return;
+    }
+    if (target.id === 'import-file') {
+      var file = target.files && target.files[0];
+      target.value = '';
+      if (file) handleImportFile(file);
+    }
   }
 
   function onProgressSubmit(event) {
@@ -6739,6 +8623,15 @@
     } else if (event.target.id === 'cloud-change-password-form') {
       event.preventDefault();
       cloudChangePassword();
+    } else if (event.target.id === 'friend-search-form') {
+      event.preventDefault();
+      socialSearchUsers();
+    } else if (event.target.id === 'class-create-form') {
+      event.preventDefault();
+      createClass();
+    } else if (event.target.id === 'class-join-form') {
+      event.preventDefault();
+      joinClass();
     }
   }
 
@@ -7214,11 +9107,14 @@
     if (courseApp) {
       courseApp.addEventListener('click', onCourseClick);
       courseApp.addEventListener('input', onCourseInput);
+      courseApp.addEventListener('change', onCourseChange);
+      courseApp.addEventListener('submit', onCourseSubmit);
     }
     var vocabReviewScreen = $('#vocab-review-screen');
     if (vocabReviewScreen) vocabReviewScreen.addEventListener('click', onVocabReviewClick);
     $('#progress-content').addEventListener('click', onProgressClick);
     $('#progress-content').addEventListener('input', onProgressInput);
+    $('#progress-content').addEventListener('change', onProgressChange);
     $('#progress-content').addEventListener('submit', onProgressSubmit);
     document.addEventListener('keydown', onKeydown);
 
@@ -7238,15 +9134,19 @@
     if (window.KanaTutor && typeof window.KanaTutor.init === 'function') {
       window.KanaTutor.init({ getContext: getTutorContext });
     }
+    loadServerCourse();
     switchView('chart', true);
   }
 
   window.KanaCloud = {
     getState: function () {
+      var social = app.social;
+      var admin = app.courseAdmin;
       return {
         serverUrl: cloud.serverUrl,
         loggedIn: isCloudLoggedIn(),
         username: cloud.user ? cloud.user.username : '',
+        isAdmin: isCloudAdmin(),
         expiresAt: cloud.expiresAt,
         lastSyncAt: cloud.lastSyncAt,
         syncVersion: cloud.syncVersion || 0,
@@ -7256,10 +9156,42 @@
         leaderboardScope: app.leaderboardScope,
         leaderboardMode: app.leaderboardFilter,
         globalBoard: {
+          scope: app.cloudBoard.scope,
+          classId: app.cloudBoard.classId,
+          className: app.cloudBoard.className,
           loading: !!app.cloudBoard.loading,
           error: app.cloudBoard.error,
           loadedMode: app.cloudBoard.loadedMode,
+          loadedKey: app.cloudBoard.loadedKey,
+          errorKey: app.cloudBoard.errorKey,
           items: app.cloudBoard.items.slice()
+        },
+        social: {
+          loaded: !!social.loaded,
+          loading: !!social.loading,
+          error: social.error,
+          message: social.message ? { tone: social.message.tone, text: social.message.text } : null,
+          searchQuery: social.searchQuery,
+          searchLoading: !!social.searchLoading,
+          searchError: social.searchError,
+          searched: !!social.searched,
+          searchResults: social.searchResults.slice(),
+          requests: social.requests.slice(),
+          friends: social.friends.slice(),
+          classes: social.classes.slice(),
+          activeClassId: social.activeClassId,
+          actionBusy: social.actionBusy
+        },
+        course: {
+          loading: !!app.courseServer.loading,
+          loaded: !!app.courseServer.loaded,
+          error: app.courseServer.error,
+          lessonCount: COURSE_LESSONS.length,
+          adminOpen: !!admin.open,
+          adminLoading: !!admin.loading,
+          adminError: admin.error,
+          adminItems: admin.items.slice(),
+          adminStaticLessons: admin.staticLessons.slice()
         }
       };
     },

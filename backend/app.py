@@ -1,9 +1,11 @@
-"""かな帖 v1.4.0 云端后端（FastAPI + Uvicorn + PyMySQL）。
+"""かな帖 v1.5.0 云端后端（FastAPI + Uvicorn + PyMySQL）。
 
 提供：
 - 账号：注册 / 登录 / 登出 / 当前用户 / 修改密码 / 注销账号（PBKDF2 加盐哈希，会话存数据库）
 - 云同步：GET / PUT /api/sync（每用户 JSON 快照，带大小上限与版本冲突检测）
-- 排行榜：POST /api/scores 提交成绩，GET /api/leaderboard 公开 Top 20（每用户取最好成绩）
+- 排行榜：POST /api/scores 提交成绩，GET /api/leaderboard 公开 Top 20（支持全站/好友/班级）
+- 好友与班级：搜索用户、好友申请与好友列表、创建/加入/退出班级
+- 在线课时：GET /api/lessons 合并静态与在线课时，管理员可维护在线课时
 - AI 代理：POST /api/chat（复用原 server.py 协议，API Key 可走服务端环境变量）
 - 同进程托管静态站点（仅暴露 index.html、favicon.svg、css/、js/）
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -25,7 +28,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -43,6 +46,15 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.config import Settings
 from backend.db import connect as db_connect
+from backend.lessons import (
+    LessonValidationError,
+    encode_json_field,
+    lesson_from_row,
+    load_static_course,
+    merge_lessons,
+    normalize_lesson_payload,
+    static_lessons,
+)
 from backend.security import (
     hash_password,
     hash_token,
@@ -52,13 +64,16 @@ from backend.security import (
     verify_password,
 )
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 MAX_CHAT_BODY = 1_000_000
 MAX_CHAT_MESSAGES = 40
 MAX_CHAT_MESSAGE_CHARS = 8_000
 MAX_UPSTREAM_RESPONSE = 2_000_000
 MAX_UPSTREAM_ERROR_BODY = 65_536
 LEADERBOARD_LIMIT = 20
+USER_SEARCH_LIMIT = 20
+INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+INVITE_CODE_LENGTH = 8
 MAX_SCORE_TIME_MS = 86_400_000
 MIN_SCORE_TIME_MS = 500
 ALLOWED_MODES = (
@@ -118,6 +133,18 @@ class ScoreBody(BaseModel):
     detail: str = ""
 
 
+class FriendRequestBody(BaseModel):
+    username: str = ""
+
+
+class ClassCreateBody(BaseModel):
+    name: str = ""
+
+
+class ClassJoinBody(BaseModel):
+    inviteCode: str = ""
+
+
 class _UpstreamPassThrough(Exception):
     def __init__(self, status_code: int, body: bytes) -> None:
         super().__init__("upstream pass-through")
@@ -163,11 +190,23 @@ def _settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
-def _user_json(row: Dict[str, Any]) -> Dict[str, Any]:
+def _is_configured_admin(settings: Settings, username: Any) -> bool:
+    if not isinstance(username, str) or not username:
+        return False
+    folded = username.casefold()
+    return any(folded == item.casefold() for item in settings.admin_usernames)
+
+
+def _user_json(row: Dict[str, Any], settings: Optional[Settings] = None) -> Dict[str, Any]:
+    username = row["username"]
+    is_admin = bool(row.get("is_admin"))
+    if settings is not None and _is_configured_admin(settings, username):
+        is_admin = True
     return {
         "id": int(row["id"]),
-        "username": row["username"],
+        "username": username,
         "createdAt": iso_utc(row["created_at"]),
+        "isAdmin": is_admin,
     }
 
 
@@ -191,7 +230,7 @@ def require_user(request: Request) -> Dict[str, Any]:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT s.id AS session_id, s.expires_at, "
-                "u.id AS user_id, u.username, u.created_at "
+                "u.id AS user_id, u.username, u.created_at, u.is_admin "
                 "FROM sessions s JOIN users u ON u.id = s.user_id "
                 "WHERE s.token_hash = %s AND s.expires_at > UTC_TIMESTAMP() LIMIT 1",
                 (token_digest,),
@@ -201,11 +240,13 @@ def require_user(request: Request) -> Dict[str, Any]:
         conn.close()
     if not row:
         raise ApiError(401, "登录已过期或无效，请重新登录。", "unauthorized")
+    is_admin = bool(row["is_admin"]) or _is_configured_admin(settings, row["username"])
     return {
         "sessionId": int(row["session_id"]),
         "id": int(row["user_id"]),
         "username": row["username"],
         "createdAt": iso_utc(row["created_at"]),
+        "isAdmin": is_admin,
         "tokenDigest": token_digest,
     }
 
@@ -221,7 +262,19 @@ def _create_session(cur: Any, user_id: int, ttl_days: int) -> Tuple[str, datetim
 
 
 def _public_user(user: Dict[str, Any]) -> Dict[str, Any]:
-    return {"id": user["id"], "username": user["username"], "createdAt": user["createdAt"]}
+    return {
+        "id": user["id"],
+        "username": user["username"],
+        "createdAt": user["createdAt"],
+        "isAdmin": bool(user.get("isAdmin")),
+    }
+
+
+def require_admin(request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    if not user.get("isAdmin"):
+        raise ApiError(403, "需要管理员权限。", "admin_required")
+    return user
 
 
 # ---------------------------------------------------------------------------
@@ -245,18 +298,22 @@ def register_user(payload: CredentialsBody, request: Request) -> JSONResponse:
                 conn.rollback()
                 raise ApiError(409, "该用户名已被注册，请换一个。", "username_taken")
             password_hash = hash_password(password)
+            is_admin = 1 if _is_configured_admin(settings, username) else 0
             try:
                 cur.execute(
-                    "INSERT INTO users (username, password_hash) VALUES (%s, %s)",
-                    (username, password_hash),
+                    "INSERT INTO users (username, password_hash, is_admin) VALUES (%s, %s, %s)",
+                    (username, password_hash, is_admin),
                 )
             except pymysql.err.IntegrityError as exc:
                 conn.rollback()
                 raise ApiError(409, "该用户名已被注册，请换一个。", "username_taken") from exc
             user_id = int(cur.lastrowid)
             token, expires_at = _create_session(cur, user_id, settings.session_ttl_days)
-            cur.execute("SELECT id, username, created_at FROM users WHERE id = %s", (user_id,))
+            cur.execute(
+                "SELECT id, username, created_at, is_admin FROM users WHERE id = %s", (user_id,)
+            )
             user_row = cur.fetchone()
+            user_payload = _user_json(user_row, settings)
         conn.commit()
     except ApiError:
         raise
@@ -270,7 +327,7 @@ def register_user(payload: CredentialsBody, request: Request) -> JSONResponse:
         status_code=201,
         content={
             "token": token,
-            "user": _user_json(user_row),
+            "user": user_payload,
             "expiresAt": iso_utc(expires_at),
         },
     )
@@ -289,13 +346,17 @@ def login_user(payload: CredentialsBody, request: Request) -> JSONResponse:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, username, password_hash, created_at FROM users WHERE username = %s LIMIT 1",
+                "SELECT id, username, password_hash, created_at, is_admin "
+                "FROM users WHERE username = %s LIMIT 1",
                 (username,),
             )
             row = cur.fetchone()
             if not row or not verify_password(password, row["password_hash"]):
                 conn.rollback()
                 raise ApiError(401, "用户名或密码错误。", "invalid_credentials")
+            if _is_configured_admin(settings, row["username"]) and not row["is_admin"]:
+                cur.execute("UPDATE users SET is_admin = 1 WHERE id = %s", (row["id"],))
+                row["is_admin"] = 1
             cur.execute(
                 "DELETE FROM sessions WHERE user_id = %s AND expires_at <= UTC_TIMESTAMP()",
                 (row["id"],),
@@ -313,7 +374,7 @@ def login_user(payload: CredentialsBody, request: Request) -> JSONResponse:
     return JSONResponse(
         content={
             "token": token,
-            "user": _user_json(row),
+            "user": _user_json(row, settings),
             "expiresAt": iso_utc(expires_at),
         }
     )
@@ -649,42 +710,112 @@ def submit_score(payload: ScoreBody, request: Request) -> JSONResponse:
     )
 
 
-def get_leaderboard(request: Request, mode: Optional[str] = None) -> Dict[str, Any]:
-    raw_mode = (mode or "").strip()
-    mode_key = "all" if not raw_mode or raw_mode == "all" else raw_mode
-    if mode_key != "all" and mode_key not in ALLOWED_MODE_SET:
-        raise ApiError(400, "不支持的模式。", "invalid_mode")
-
+def _fetch_leaderboard_rows(
+    settings: Settings, mode_key: str, allowed_user_ids: Optional[List[int]] = None
+) -> List[Dict[str, Any]]:
     if mode_key == "all":
         where = (
             "s.id = (SELECT s2.id FROM practice_records s2 "
             "WHERE s2.user_id = s.user_id "
             "ORDER BY s2.time_ms ASC, s2.accuracy DESC, s2.created_at ASC, s2.id ASC LIMIT 1)"
         )
-        params: Tuple[Any, ...] = ()
+        params: List[Any] = []
     else:
         where = (
             "s.mode = %s AND s.id = (SELECT s2.id FROM practice_records s2 "
             "WHERE s2.user_id = s.user_id AND s2.mode = %s "
             "ORDER BY s2.time_ms ASC, s2.accuracy DESC, s2.created_at ASC, s2.id ASC LIMIT 1)"
         )
-        params = (mode_key, mode_key)
-
+        params = [mode_key, mode_key]
+    if allowed_user_ids is not None:
+        if not allowed_user_ids:
+            return []
+        where += " AND s.user_id IN (" + ", ".join(["%s"] * len(allowed_user_ids)) + ")"
+        params.extend(allowed_user_ids)
     sql = (
         "SELECT s.id, s.mode, s.time_ms, s.accuracy, s.detail, s.created_at, u.username "
         "FROM practice_records s JOIN users u ON u.id = s.user_id "
         "WHERE " + where + " "
         "ORDER BY s.time_ms ASC, s.accuracy DESC, s.created_at ASC, s.id ASC LIMIT %s"
     )
-    settings = _settings(request)
     conn = db_connect(settings)
     try:
         with conn.cursor() as cur:
-            cur.execute(sql, params + (LEADERBOARD_LIMIT,))
+            cur.execute(sql, tuple(params) + (LEADERBOARD_LIMIT,))
             rows = cur.fetchall() or []
     finally:
         conn.close()
+    return rows
 
+
+def get_leaderboard(
+    request: Request,
+    mode: Optional[str] = None,
+    scope: Optional[str] = None,
+    class_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    raw_mode = (mode or "").strip()
+    mode_key = "all" if not raw_mode or raw_mode == "all" else raw_mode
+    if mode_key != "all" and mode_key not in ALLOWED_MODE_SET:
+        raise ApiError(400, "不支持的模式。", "invalid_mode")
+    raw_scope = (scope or "").strip().lower() or "global"
+    if raw_scope not in ("global", "friends", "class"):
+        raise ApiError(400, "不支持的排行榜范围。", "invalid_scope")
+
+    settings = _settings(request)
+    user: Optional[Dict[str, Any]] = None
+    allowed_ids: Optional[List[int]] = None
+    extra: Dict[str, Any] = {}
+    if raw_scope in ("friends", "class"):
+        user = require_user(request)
+
+    if raw_scope == "friends":
+        assert user is not None
+        conn = db_connect(settings)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT CASE WHEN requester_id = %s THEN addressee_id ELSE requester_id END AS friend_id "
+                    "FROM friendships WHERE status = 'accepted' "
+                    "AND (requester_id = %s OR addressee_id = %s)",
+                    (user["id"], user["id"], user["id"]),
+                )
+                friend_ids = [int(row["friend_id"]) for row in cur.fetchall() or []]
+        finally:
+            conn.close()
+        allowed_ids = sorted(set([user["id"]] + friend_ids))
+    elif raw_scope == "class":
+        assert user is not None
+        raw_class_id = (class_id or "").strip()
+        if not raw_class_id:
+            raise ApiError(400, "请先选择班级。", "class_required")
+        if not raw_class_id.isdigit() or len(raw_class_id) > 20 or int(raw_class_id) <= 0:
+            raise ApiError(400, "班级参数不正确。", "invalid_class")
+        target_class_id = int(raw_class_id)
+        conn = db_connect(settings)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT c.id, c.name FROM classes c "
+                    "JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = %s "
+                    "WHERE c.id = %s LIMIT 1",
+                    (user["id"], target_class_id),
+                )
+                class_row = cur.fetchone()
+                if not class_row:
+                    raise ApiError(403, "你不在这个班级中，无法查看班级排行榜。", "not_class_member")
+                cur.execute(
+                    "SELECT user_id FROM class_members WHERE class_id = %s",
+                    (target_class_id,),
+                )
+                member_ids = [int(row["user_id"]) for row in cur.fetchall() or []]
+        finally:
+            conn.close()
+        allowed_ids = sorted(set(member_ids))
+        extra["classId"] = target_class_id
+        extra["className"] = class_row["name"]
+
+    rows = _fetch_leaderboard_rows(settings, mode_key, allowed_ids)
     items = []
     for index, row in enumerate(rows, start=1):
         items.append(
@@ -698,12 +829,704 @@ def get_leaderboard(request: Request, mode: Optional[str] = None) -> Dict[str, A
                 "date": iso_utc(row["created_at"]),
             }
         )
-    return {
+    result = {
+        "scope": raw_scope,
         "mode": mode_key,
         "limit": LEADERBOARD_LIMIT,
         "count": len(items),
         "items": items,
     }
+    result.update(extra)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 好友
+# ---------------------------------------------------------------------------
+
+
+def _relation_map(cur: Any, me_id: int, other_ids: List[int]) -> Dict[int, str]:
+    if not other_ids:
+        return {}
+    placeholders = ", ".join(["%s"] * len(other_ids))
+    cur.execute(
+        "SELECT requester_id, addressee_id, status FROM friendships "
+        "WHERE (requester_id = %s AND addressee_id IN (" + placeholders + ")) "
+        "OR (addressee_id = %s AND requester_id IN (" + placeholders + "))",
+        tuple([me_id] + other_ids + [me_id] + other_ids),
+    )
+    relations: Dict[int, str] = {}
+    for row in cur.fetchall() or []:
+        other = (
+            int(row["addressee_id"])
+            if int(row["requester_id"]) == me_id
+            else int(row["requester_id"])
+        )
+        if row["status"] == "accepted":
+            relations[other] = "friend"
+        elif int(row["requester_id"]) == me_id:
+            relations[other] = "pending_out"
+        else:
+            relations[other] = "pending_in"
+    return relations
+
+
+def search_users(request: Request, q: Optional[str] = None) -> Dict[str, Any]:
+    user = require_user(request)
+    keyword = (q or "").strip()
+    if len(keyword) > 32:
+        raise ApiError(400, "搜索关键词过长。", "invalid_query")
+    if not keyword:
+        return {"query": "", "count": 0, "items": []}
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, username, created_at FROM users "
+                "WHERE id <> %s AND INSTR(username, %s) > 0 "
+                "ORDER BY (username = %s) DESC, CHAR_LENGTH(username) ASC, username ASC LIMIT %s",
+                (user["id"], keyword, keyword, USER_SEARCH_LIMIT),
+            )
+            rows = cur.fetchall() or []
+            relations = _relation_map(cur, user["id"], [int(row["id"]) for row in rows])
+    finally:
+        conn.close()
+    items = [
+        {
+            "id": int(row["id"]),
+            "username": row["username"],
+            "createdAt": iso_utc(row["created_at"]),
+            "relation": relations.get(int(row["id"]), "none"),
+        }
+        for row in rows
+    ]
+    return {"query": keyword, "count": len(items), "items": items}
+
+
+def send_friend_request(payload: FriendRequestBody, request: Request) -> JSONResponse:
+    user = require_user(request)
+    target_name = (payload.username or "").strip()
+    if not target_name:
+        raise ApiError(400, "请输入要添加的用户名。", "invalid_input")
+    if len(target_name) > 64:
+        raise ApiError(400, "用户名格式不正确。", "invalid_input")
+    settings = _settings(request)
+    now = utcnow()
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, username FROM users WHERE username = %s LIMIT 1", (target_name,)
+            )
+            target = cur.fetchone()
+            if not target:
+                conn.rollback()
+                raise ApiError(404, "找不到该用户。", "user_not_found")
+            target_id = int(target["id"])
+            if target_id == user["id"]:
+                conn.rollback()
+                raise ApiError(400, "不能添加自己为好友。", "self_friend")
+            cur.execute(
+                "SELECT id FROM users WHERE id IN (%s, %s) ORDER BY id FOR UPDATE",
+                (user["id"], target_id),
+            )
+            cur.fetchall()
+            cur.execute(
+                "SELECT id, requester_id, addressee_id, status FROM friendships "
+                "WHERE (requester_id = %s AND addressee_id = %s) "
+                "OR (requester_id = %s AND addressee_id = %s) LIMIT 1 FOR UPDATE",
+                (user["id"], target_id, target_id, user["id"]),
+            )
+            existing = cur.fetchone()
+            if existing:
+                conn.rollback()
+                if existing["status"] == "accepted":
+                    raise ApiError(409, "你们已经是好友了。", "already_friends")
+                if int(existing["requester_id"]) == user["id"]:
+                    raise ApiError(409, "已发送过好友申请，请等待对方处理。", "request_pending")
+                raise ApiError(
+                    409, "对方已向你发送好友申请，请在收到的申请中处理。", "incoming_pending"
+                )
+            cur.execute(
+                "INSERT INTO friendships (requester_id, addressee_id, status, created_at, updated_at) "
+                "VALUES (%s, %s, 'pending', %s, %s)",
+                (user["id"], target_id, now, now),
+            )
+            request_id = int(cur.lastrowid)
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return JSONResponse(
+        status_code=201,
+        content={
+            "ok": True,
+            "request": {
+                "id": request_id,
+                "status": "pending",
+                "to": {"id": target_id, "username": target["username"]},
+                "createdAt": iso_utc(now),
+            },
+        },
+    )
+
+
+def list_friend_requests(request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT f.id, f.created_at, u.id AS user_id, u.username, u.created_at AS user_created_at "
+                "FROM friendships f JOIN users u ON u.id = f.requester_id "
+                "WHERE f.addressee_id = %s AND f.status = 'pending' "
+                "ORDER BY f.created_at DESC, f.id DESC",
+                (user["id"],),
+            )
+            rows = cur.fetchall() or []
+    finally:
+        conn.close()
+    items = [
+        {
+            "id": int(row["id"]),
+            "from": {
+                "id": int(row["user_id"]),
+                "username": row["username"],
+                "createdAt": iso_utc(row["user_created_at"]),
+            },
+            "createdAt": iso_utc(row["created_at"]),
+        }
+        for row in rows
+    ]
+    return {"count": len(items), "requests": items}
+
+
+def accept_friend_request(request_id: int, request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    now = utcnow()
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, requester_id, addressee_id, status FROM friendships WHERE id = %s FOR UPDATE",
+                (request_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                conn.rollback()
+                raise ApiError(404, "好友申请不存在。", "request_not_found")
+            if int(row["addressee_id"]) != user["id"]:
+                conn.rollback()
+                raise ApiError(403, "只能处理发给自己的好友申请。", "forbidden")
+            if row["status"] != "pending":
+                conn.rollback()
+                raise ApiError(409, "该好友申请已经处理过了。", "request_processed")
+            cur.execute(
+                "UPDATE friendships SET status = 'accepted', accepted_at = %s, updated_at = %s WHERE id = %s",
+                (now, now, request_id),
+            )
+            cur.execute("SELECT id, username FROM users WHERE id = %s", (row["requester_id"],))
+            friend_row = cur.fetchone()
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "request": {"id": request_id, "status": "accepted", "acceptedAt": iso_utc(now)},
+        "friend": {
+            "id": int(friend_row["id"]),
+            "username": friend_row["username"],
+            "since": iso_utc(now),
+        },
+    }
+
+
+def reject_friend_request(request_id: int, request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, addressee_id, status FROM friendships WHERE id = %s FOR UPDATE",
+                (request_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                conn.rollback()
+                raise ApiError(404, "好友申请不存在。", "request_not_found")
+            if int(row["addressee_id"]) != user["id"]:
+                conn.rollback()
+                raise ApiError(403, "只能处理发给自己的好友申请。", "forbidden")
+            if row["status"] != "pending":
+                conn.rollback()
+                raise ApiError(409, "该好友申请已经处理过了。", "request_processed")
+            cur.execute("DELETE FROM friendships WHERE id = %s", (request_id,))
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True}
+
+
+def list_friends(request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT f.id AS friendship_id, f.accepted_at, f.updated_at, "
+                "CASE WHEN f.requester_id = %s THEN f.addressee_id ELSE f.requester_id END AS friend_id, "
+                "u.username, u.created_at "
+                "FROM friendships f "
+                "JOIN users u ON u.id = CASE WHEN f.requester_id = %s THEN f.addressee_id ELSE f.requester_id END "
+                "WHERE f.status = 'accepted' AND (f.requester_id = %s OR f.addressee_id = %s) "
+                "ORDER BY u.username ASC, f.id ASC",
+                (user["id"], user["id"], user["id"], user["id"]),
+            )
+            rows = cur.fetchall() or []
+    finally:
+        conn.close()
+    items = [
+        {
+            "id": int(row["friend_id"]),
+            "username": row["username"],
+            "since": iso_utc(row["accepted_at"] or row["updated_at"]),
+            "friendshipId": int(row["friendship_id"]),
+        }
+        for row in rows
+    ]
+    return {"count": len(items), "friends": items}
+
+
+def delete_friend(friend_id: int, request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM friendships WHERE status = 'accepted' AND "
+                "((requester_id = %s AND addressee_id = %s) OR (requester_id = %s AND addressee_id = %s))",
+                (user["id"], friend_id, friend_id, user["id"]),
+            )
+            removed = int(cur.rowcount or 0)
+        if removed <= 0:
+            conn.rollback()
+            raise ApiError(404, "好友关系不存在。", "friend_not_found")
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# 班级
+# ---------------------------------------------------------------------------
+
+
+def _class_json(row: Dict[str, Any], me_id: int) -> Dict[str, Any]:
+    joined_at = row.get("joined_at")
+    return {
+        "id": int(row["id"]),
+        "name": row["name"],
+        "inviteCode": row["invite_code"],
+        "owner": {"id": int(row["owner_id"]), "username": row["owner_username"]},
+        "isOwner": int(row["owner_id"]) == me_id,
+        "memberCount": int(row.get("member_count") or 0),
+        "createdAt": iso_utc(row["created_at"]),
+        "joinedAt": iso_utc(joined_at) if joined_at else None,
+    }
+
+
+def _fetch_class_for_user(cur: Any, class_id: int, user_id: int) -> Optional[Dict[str, Any]]:
+    cur.execute(
+        "SELECT c.id, c.name, c.invite_code, c.owner_id, c.created_at, cm.joined_at, "
+        "owner.username AS owner_username, "
+        "(SELECT COUNT(*) FROM class_members cm2 WHERE cm2.class_id = c.id) AS member_count "
+        "FROM classes c JOIN users owner ON owner.id = c.owner_id "
+        "LEFT JOIN class_members cm ON cm.class_id = c.id AND cm.user_id = %s "
+        "WHERE c.id = %s LIMIT 1",
+        (user_id, class_id),
+    )
+    return cur.fetchone()
+
+
+def list_classes(request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT c.id FROM class_members cm JOIN classes c ON c.id = cm.class_id "
+                "WHERE cm.user_id = %s ORDER BY cm.joined_at DESC, c.id DESC",
+                (user["id"],),
+            )
+            ids = [int(row["id"]) for row in cur.fetchall() or []]
+            classes = []
+            for class_id in ids:
+                row = _fetch_class_for_user(cur, class_id, user["id"])
+                if row:
+                    classes.append(_class_json(row, user["id"]))
+    finally:
+        conn.close()
+    return {"count": len(classes), "classes": classes}
+
+
+def create_class(payload: ClassCreateBody, request: Request) -> JSONResponse:
+    user = require_user(request)
+    name = (payload.name or "").replace("\x00", "").strip()
+    if len(name) < 1 or len(name) > 40:
+        raise ApiError(400, "班级名称需为 1 到 40 个字符。", "invalid_input")
+    settings = _settings(request)
+    now = utcnow()
+    conn = db_connect(settings)
+    try:
+        class_id = None
+        invite_code = ""
+        with conn.cursor() as cur:
+            for _ in range(10):
+                invite_code = "".join(
+                    secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_CODE_LENGTH)
+                )
+                try:
+                    cur.execute(
+                        "INSERT INTO classes (name, invite_code, owner_id, created_at, updated_at) "
+                        "VALUES (%s, %s, %s, %s, %s)",
+                        (name, invite_code, user["id"], now, now),
+                    )
+                    class_id = int(cur.lastrowid)
+                    break
+                except pymysql.err.IntegrityError:
+                    conn.rollback()
+            if class_id is None:
+                raise ApiError(500, "邀请码生成失败，请重试。", "invite_code_failed")
+            cur.execute(
+                "INSERT INTO class_members (class_id, user_id, joined_at) VALUES (%s, %s, %s)",
+                (class_id, user["id"], now),
+            )
+            row = _fetch_class_for_user(cur, class_id, user["id"])
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return JSONResponse(status_code=201, content={"ok": True, "class": _class_json(row, user["id"])})
+
+
+def join_class(payload: ClassJoinBody, request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    code = (payload.inviteCode or "").strip().upper()
+    if not code or len(code) > 16:
+        raise ApiError(400, "请输入班级邀请码。", "invalid_input")
+    settings = _settings(request)
+    now = utcnow()
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, name FROM classes WHERE invite_code = %s LIMIT 1", (code,)
+            )
+            class_row = cur.fetchone()
+            if not class_row:
+                conn.rollback()
+                raise ApiError(404, "邀请码无效，请检查后重试。", "class_not_found")
+            class_id = int(class_row["id"])
+            cur.execute(
+                "INSERT IGNORE INTO class_members (class_id, user_id, joined_at) VALUES (%s, %s, %s)",
+                (class_id, user["id"], now),
+            )
+            already_member = int(cur.rowcount or 0) == 0
+            row = _fetch_class_for_user(cur, class_id, user["id"])
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "alreadyMember": already_member,
+        "class": _class_json(row, user["id"]),
+    }
+
+
+def leave_class(class_id: int, request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, owner_id, name FROM classes WHERE id = %s FOR UPDATE", (class_id,)
+            )
+            class_row = cur.fetchone()
+            if not class_row:
+                conn.rollback()
+                raise ApiError(404, "班级不存在。", "class_not_found")
+            cur.execute(
+                "SELECT user_id FROM class_members WHERE class_id = %s AND user_id = %s FOR UPDATE",
+                (class_id, user["id"]),
+            )
+            if not cur.fetchone():
+                conn.rollback()
+                raise ApiError(404, "你不在这个班级中。", "not_class_member")
+            dissolved = int(class_row["owner_id"]) == user["id"]
+            if dissolved:
+                cur.execute("DELETE FROM classes WHERE id = %s", (class_id,))
+            else:
+                cur.execute(
+                    "DELETE FROM class_members WHERE class_id = %s AND user_id = %s",
+                    (class_id, user["id"]),
+                )
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True, "dissolved": dissolved, "classId": class_id}
+
+
+# ---------------------------------------------------------------------------
+# 在线课时
+# ---------------------------------------------------------------------------
+
+
+def _static_ids(settings: Settings) -> set:
+    return {item["id"] for item in static_lessons(load_static_course(settings.static_dir))}
+
+
+def list_public_lessons(request: Request) -> Dict[str, Any]:
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, sort_order, title, lesson_date, tags, summary, blocks, published, "
+                "created_at, updated_at FROM lessons WHERE published = 1"
+            )
+            rows = cur.fetchall() or []
+    finally:
+        conn.close()
+    static_course = load_static_course(settings.static_dir)
+    meta, lessons, sources = merge_lessons(static_course, rows)
+    return {
+        "course": meta,
+        "count": len(lessons),
+        "sources": sources,
+        "lessons": lessons,
+    }
+
+
+def list_admin_lessons(request: Request) -> Dict[str, Any]:
+    require_admin(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, sort_order, title, lesson_date, tags, summary, blocks, published, "
+                "created_at, updated_at FROM lessons ORDER BY sort_order ASC, id ASC"
+            )
+            rows = cur.fetchall() or []
+    finally:
+        conn.close()
+    items = [lesson_from_row(row, "online") for row in rows]
+    static_items = [
+        {
+            "id": item["id"],
+            "order": item["order"],
+            "title": item["title"],
+            "date": item["date"],
+            "source": "static",
+            "published": True,
+        }
+        for item in static_lessons(load_static_course(settings.static_dir))
+    ]
+    return {"count": len(items), "items": items, "static": static_items}
+
+
+def _lesson_row_by_id(settings: Settings, lesson_id: str) -> Optional[Dict[str, Any]]:
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, sort_order, title, lesson_date, tags, summary, blocks, published, "
+                "created_at, updated_at FROM lessons WHERE id = %s LIMIT 1",
+                (lesson_id,),
+            )
+            return cur.fetchone()
+    finally:
+        conn.close()
+
+
+def create_admin_lesson(payload: Dict[str, Any], request: Request) -> JSONResponse:
+    require_admin(request)
+    settings = _settings(request)
+    if not isinstance(payload, dict):
+        raise ApiError(400, "课时数据需为 JSON 对象。", "invalid_lesson")
+    raw_id = payload.get("id")
+    if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+        static_ids = _static_ids(settings)
+        lesson_id = ""
+        for _ in range(10):
+            candidate = "lesson-" + secrets.token_hex(4)
+            if candidate in static_ids or _lesson_row_by_id(settings, candidate):
+                continue
+            lesson_id = candidate
+            break
+        if not lesson_id:
+            raise ApiError(500, "课时 ID 生成失败，请重试。", "lesson_id_failed")
+        try:
+            lesson = normalize_lesson_payload(payload, lesson_id=lesson_id)
+        except LessonValidationError as exc:
+            raise ApiError(400, str(exc), "invalid_lesson") from exc
+    else:
+        try:
+            lesson = normalize_lesson_payload(payload)
+        except LessonValidationError as exc:
+            raise ApiError(400, str(exc), "invalid_lesson") from exc
+        lesson_id = lesson["id"]
+
+    if lesson_id in _static_ids(settings):
+        raise ApiError(409, "该课时 ID 与静态课时冲突，请更换一个。", "lesson_exists")
+    now = utcnow()
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM lessons WHERE id = %s LIMIT 1", (lesson_id,))
+            if cur.fetchone():
+                conn.rollback()
+                raise ApiError(409, "课时 ID 已存在，请更换一个。", "lesson_exists")
+            try:
+                cur.execute(
+                    "INSERT INTO lessons (id, sort_order, title, lesson_date, tags, summary, blocks, "
+                    "published, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        lesson_id,
+                        lesson["order"],
+                        lesson["title"],
+                        lesson["date"],
+                        encode_json_field(lesson["tags"]),
+                        lesson["summary"],
+                        encode_json_field(lesson["blocks"]),
+                        1 if lesson["published"] else 0,
+                        now,
+                        now,
+                    ),
+                )
+            except pymysql.err.IntegrityError as exc:
+                conn.rollback()
+                raise ApiError(409, "课时 ID 已存在，请更换一个。", "lesson_exists") from exc
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    row = _lesson_row_by_id(settings, lesson_id)
+    return JSONResponse(
+        status_code=201,
+        content={"ok": True, "lesson": lesson_from_row(row, "online")},
+    )
+
+
+def update_admin_lesson(
+    lesson_id: str, payload: Dict[str, Any], request: Request
+) -> Dict[str, Any]:
+    require_admin(request)
+    settings = _settings(request)
+    if not isinstance(payload, dict):
+        raise ApiError(400, "课时数据需为 JSON 对象。", "invalid_lesson")
+    try:
+        lesson = normalize_lesson_payload(payload, lesson_id=lesson_id)
+    except LessonValidationError as exc:
+        raise ApiError(400, str(exc), "invalid_lesson") from exc
+    existing = _lesson_row_by_id(settings, lesson_id)
+    if not existing:
+        raise ApiError(404, "课时不存在。", "lesson_not_found")
+    now = utcnow()
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE lessons SET sort_order = %s, title = %s, lesson_date = %s, tags = %s, "
+                "summary = %s, blocks = %s, published = %s, updated_at = %s WHERE id = %s",
+                (
+                    lesson["order"],
+                    lesson["title"],
+                    lesson["date"],
+                    encode_json_field(lesson["tags"]),
+                    lesson["summary"],
+                    encode_json_field(lesson["blocks"]),
+                    1 if lesson["published"] else 0,
+                    now,
+                    lesson_id,
+                ),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    row = _lesson_row_by_id(settings, lesson_id)
+    return {"ok": True, "lesson": lesson_from_row(row, "online")}
+
+
+def delete_admin_lesson(lesson_id: str, request: Request) -> Dict[str, Any]:
+    require_admin(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM lessons WHERE id = %s", (lesson_id,))
+            removed = int(cur.rowcount or 0)
+        if removed <= 0:
+            conn.rollback()
+            raise ApiError(404, "课时不存在。", "lesson_not_found")
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -936,14 +1759,29 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return api_error(500, "服务器内部错误，请稍后重试。", "internal_error")
 
     @app.get("/api/health")
-    def health(request: Request) -> Dict[str, Any]:
-        conn = db_connect(_settings(request))
+    def health(request: Request) -> Any:
         try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1 AS ok")
-                cur.fetchone()
-        finally:
-            conn.close()
+            conn = db_connect(_settings(request))
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1 AS ok")
+                    cur.fetchone()
+            finally:
+                conn.close()
+        except pymysql.err.MySQLError as exc:
+            logger.exception("健康检查数据库不可用：%s", exc)
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "ok": False,
+                    "version": APP_VERSION,
+                    "database": "unavailable",
+                    "error": {
+                        "message": "数据库暂时不可用，请检查数据库配置或稍后重试。",
+                        "code": "database_unavailable",
+                    },
+                },
+            )
         return {"ok": True, "version": APP_VERSION, "database": "ok"}
 
     @app.post("/api/auth/register", status_code=201)
@@ -983,8 +1821,81 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return submit_score(payload, request)
 
     @app.get("/api/leaderboard")
-    def leaderboard_endpoint(request: Request, mode: Optional[str] = None) -> Dict[str, Any]:
-        return get_leaderboard(request, mode)
+    def leaderboard_endpoint(
+        request: Request,
+        mode: Optional[str] = None,
+        scope: Optional[str] = None,
+        classId: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return get_leaderboard(request, mode, scope, classId)
+
+    @app.get("/api/users/search")
+    def users_search_endpoint(request: Request, q: Optional[str] = None) -> Dict[str, Any]:
+        return search_users(request, q)
+
+    @app.post("/api/friends/requests", status_code=201)
+    def friend_request_endpoint(payload: FriendRequestBody, request: Request) -> JSONResponse:
+        return send_friend_request(payload, request)
+
+    @app.get("/api/friends/requests")
+    def friend_requests_endpoint(request: Request) -> Dict[str, Any]:
+        return list_friend_requests(request)
+
+    @app.post("/api/friends/requests/{request_id}/accept")
+    def friend_accept_endpoint(request_id: int, request: Request) -> Dict[str, Any]:
+        return accept_friend_request(request_id, request)
+
+    @app.post("/api/friends/requests/{request_id}/reject")
+    def friend_reject_endpoint(request_id: int, request: Request) -> Dict[str, Any]:
+        return reject_friend_request(request_id, request)
+
+    @app.get("/api/friends")
+    def friends_endpoint(request: Request) -> Dict[str, Any]:
+        return list_friends(request)
+
+    @app.delete("/api/friends/{friend_id}")
+    def friend_delete_endpoint(friend_id: int, request: Request) -> Dict[str, Any]:
+        return delete_friend(friend_id, request)
+
+    @app.get("/api/classes")
+    def classes_endpoint(request: Request) -> Dict[str, Any]:
+        return list_classes(request)
+
+    @app.post("/api/classes", status_code=201)
+    def class_create_endpoint(payload: ClassCreateBody, request: Request) -> JSONResponse:
+        return create_class(payload, request)
+
+    @app.post("/api/classes/join")
+    def class_join_endpoint(payload: ClassJoinBody, request: Request) -> Dict[str, Any]:
+        return join_class(payload, request)
+
+    @app.post("/api/classes/{class_id}/leave")
+    def class_leave_endpoint(class_id: int, request: Request) -> Dict[str, Any]:
+        return leave_class(class_id, request)
+
+    @app.get("/api/lessons")
+    def lessons_endpoint(request: Request) -> Dict[str, Any]:
+        return list_public_lessons(request)
+
+    @app.get("/api/admin/lessons")
+    def admin_lessons_endpoint(request: Request) -> Dict[str, Any]:
+        return list_admin_lessons(request)
+
+    @app.post("/api/admin/lessons", status_code=201)
+    def admin_lesson_create_endpoint(
+        payload: Dict[str, Any], request: Request
+    ) -> JSONResponse:
+        return create_admin_lesson(payload, request)
+
+    @app.put("/api/admin/lessons/{lesson_id}")
+    def admin_lesson_update_endpoint(
+        lesson_id: str, payload: Dict[str, Any], request: Request
+    ) -> Dict[str, Any]:
+        return update_admin_lesson(lesson_id, payload, request)
+
+    @app.delete("/api/admin/lessons/{lesson_id}")
+    def admin_lesson_delete_endpoint(lesson_id: str, request: Request) -> Dict[str, Any]:
+        return delete_admin_lesson(lesson_id, request)
 
     @app.post("/api/chat")
     async def chat_endpoint(request: Request, base: Optional[str] = None) -> Response:
@@ -1001,9 +1912,16 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     @app.get("/index.html", include_in_schema=False)
-    def index_page() -> FileResponse:
-        return FileResponse(
-            static_dir / "index.html",
+    def index_page() -> Response:
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        marker = "<script>window.KANACHO_BACKEND = true;</script>\n"
+        if "window.KANACHO_BACKEND" not in html:
+            if "</head>" in html:
+                html = html.replace("</head>", marker + "</head>", 1)
+            else:
+                html = marker + html
+        return Response(
+            content=html,
             media_type="text/html; charset=utf-8",
             headers={"Cache-Control": "no-cache"},
         )

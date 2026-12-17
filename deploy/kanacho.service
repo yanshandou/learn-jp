@@ -1,0 +1,27 @@
+# かな帖 云端后端 + 静态站点 systemd 服务示例
+# 使用前请按实际路径与运行用户修改：
+#   - 项目目录 /opt/kanacho、虚拟环境 /opt/kanacho/.venv、运行用户 kanacho
+#   - 将本文件复制到 /etc/systemd/system/kanacho.service
+#   - 确保 /opt/kanacho/.env 存在且权限为 600（不要提交到仓库）
+[Unit]
+Description=Kanacho site and cloud backend (v1.5.0)
+After=network.target mariadb.service mysql.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=kanacho
+Group=kanacho
+WorkingDirectory=/opt/kanacho
+EnvironmentFile=/opt/kanacho/.env
+ExecStart=/opt/kanacho/.venv/bin/python backend/app.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/kanacho
+
+[Install]
+WantedBy=multi-user.target
