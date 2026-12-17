@@ -13,6 +13,31 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9_\-\u4e00-\u9fff]{2,20}$")
 USERNAME_MAX = 20
 PASSWORD_MIN = 6
 PASSWORD_MAX = 128
+COMMON_WEAK_PASSWORDS = {
+    "123456",
+    "1234567",
+    "12345678",
+    "123456789",
+    "1234567890",
+    "111111",
+    "000000",
+    "666666",
+    "888888",
+    "password",
+    "password1",
+    "passw0rd",
+    "qwerty",
+    "qwerty123",
+    "abc123",
+    "123123",
+    "654321",
+    "admin123",
+    "letmein",
+    "welcome",
+    "iloveyou",
+    "asdfgh",
+    "1q2w3e4r",
+}
 
 
 def validate_username(raw: str) -> str:
@@ -33,6 +58,10 @@ def validate_password(raw: str) -> str:
         raise ValueError("密码格式不正确。")
     if len(raw) < PASSWORD_MIN or len(raw) > PASSWORD_MAX:
         raise ValueError("密码长度需为 6–128 个字符。")
+    if len(set(raw)) == 1:
+        raise ValueError("密码过于简单，请不要使用重复字符。")
+    if raw.strip().lower() in COMMON_WEAK_PASSWORDS:
+        raise ValueError("密码过于简单，请避免使用常见弱密码。")
     return raw
 
 

@@ -2710,11 +2710,12 @@ svg {
 
   .main-nav {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: space-between;
   }
 
   .nav-btn {
-    flex: 1;
+    flex: 1 1 auto;
     padding: 8px 10px;
     font-size: 12.5px;
   }
@@ -8273,6 +8274,441 @@ html.is-tutor-picking body {
   .class-item-actions,
   .admin-lesson-actions {
     width: 100%;
+  }
+}
+
+/* ---------------- Cloud captcha / forgot / admin users / report ---------------- */
+
+.cloud-field-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.cloud-captcha-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 10px 12px;
+  align-items: end;
+  margin-top: 10px;
+}
+
+.cloud-captcha-question-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cloud-captcha-question {
+  flex: 1 1 110px;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  text-align: center;
+  overflow-wrap: anywhere;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.cloud-captcha-question:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--paper-2);
+}
+
+.cloud-captcha-question:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.cloud-captcha-error {
+  margin: 6px 0 0;
+  color: #b23c2b;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.cloud-forgot-link {
+  margin-left: auto;
+  padding-left: 6px;
+  padding-right: 6px;
+  color: var(--ink-3);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.cloud-forgot-link:hover {
+  color: var(--ink);
+}
+
+.cloud-forgot-hint {
+  margin: 8px 0 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.admin-users-panel .panel-head {
+  align-items: center;
+}
+
+.admin-user-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.admin-user-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+
+.admin-user-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.admin-user-main strong {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.admin-user-meta {
+  flex-basis: 100%;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.admin-user-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(201, 79, 61, 0.12);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.admin-user-self {
+  background: var(--paper-2);
+  color: var(--ink-3);
+}
+
+.admin-reset-result {
+  margin-top: 10px;
+  padding: 12px 13px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--paper);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.admin-reset-result strong {
+  display: block;
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+.admin-temp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+#admin-temp-password {
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--paper-2);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  letter-spacing: 0.03em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.admin-reset-hint {
+  margin: 6px 0 0;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.report-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.report-stat {
+  min-width: 0;
+}
+
+.report-stat strong {
+  font-size: 20px;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.report-stat small {
+  overflow-wrap: anywhere;
+}
+
+.report-panel {
+  margin-top: 14px;
+}
+
+.report-head .panel-sub {
+  overflow-wrap: anywhere;
+}
+
+.report-trend-chart {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+  align-items: end;
+}
+
+.report-day-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  text-align: center;
+}
+
+.report-day-value {
+  color: var(--ink-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.report-day-bar {
+  display: flex;
+  width: 100%;
+  max-width: 34px;
+  height: 112px;
+  align-items: flex-end;
+  border-radius: 8px;
+  background: var(--paper-2);
+  overflow: hidden;
+}
+
+.report-day-bar i {
+  display: block;
+  width: 100%;
+  border-radius: 8px 8px 0 0;
+  background: linear-gradient(180deg, var(--accent), #dd8a5f);
+  opacity: 0.9;
+  transition: height 0.3s ease;
+}
+
+.report-day-col:not(.is-active) .report-day-bar i {
+  background: var(--line-strong);
+  opacity: 0.5;
+}
+
+.report-day-col.is-cloud .report-day-bar i {
+  background: linear-gradient(180deg, #3f7f9e, #6aa5bf);
+}
+
+.report-day-date {
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-day-week {
+  color: var(--ink-3);
+  font-size: 10px;
+}
+
+.report-day-meta {
+  color: var(--ink-3);
+  font-size: 9.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.report-mode-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) 46px minmax(90px, auto);
+  gap: 10px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.report-mode-row:last-child {
+  border-bottom: 0;
+}
+
+.report-mode-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.report-mode-acc {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: right;
+}
+
+.report-mode-sub {
+  color: var(--ink-3);
+  font-size: 10.5px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.report-mastery-row {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr) 78px;
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.report-mastery-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  overflow: hidden;
+}
+
+.report-mastery-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), #dd8a5f);
+}
+
+.report-mastery-row strong {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-mastery-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+
+.report-mastery-meta b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+@media (max-width: 720px) {
+  .cloud-captcha-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .report-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .report-mode-row {
+    grid-template-columns: 100px minmax(0, 1fr) 42px;
+  }
+
+  .report-mode-sub {
+    grid-column: 1 / -1;
+    text-align: left;
+    margin-top: -4px;
+  }
+
+  .report-mastery-row {
+    grid-template-columns: 76px minmax(0, 1fr) 64px;
+    gap: 8px;
+  }
+}
+
+@media (max-width: 430px) {
+  .cloud-forgot-link {
+    margin-left: 0;
+  }
+
+  .admin-user-item {
+    align-items: stretch;
+  }
+
+  .admin-user-item .btn {
+    width: 100%;
+  }
+
+  .report-trend-chart {
+    gap: 4px;
+  }
+
+  .report-day-bar {
+    height: 88px;
+    max-width: 26px;
+  }
+
+  .report-day-value {
+    font-size: 10px;
+  }
+
+  .report-day-meta {
+    font-size: 9px;
+  }
+
+  .report-day-date {
+    font-size: 9.5px;
+  }
+
+  .report-stat strong {
+    font-size: 17px;
+  }
+
+  .report-mastery-row {
+    grid-template-columns: 72px minmax(0, 1fr) 58px;
+    font-size: 11px;
+  }
+
+  .report-actions .btn {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 }
 

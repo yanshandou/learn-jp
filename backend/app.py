@@ -1,13 +1,16 @@
-"""かな帖 v1.5.0 云端后端（FastAPI + Uvicorn + PyMySQL）。
+"""かな帖 v1.6.0 云端后端（FastAPI + Uvicorn + PyMySQL）。
 
 提供：
 - 账号：注册 / 登录 / 登出 / 当前用户 / 修改密码 / 注销账号（PBKDF2 加盐哈希，会话存数据库）
 - 云同步：GET / PUT /api/sync（每用户 JSON 快照，带大小上限与版本冲突检测）
 - 排行榜：POST /api/scores 提交成绩，GET /api/leaderboard 公开 Top 20（支持全站/好友/班级）
 - 好友与班级：搜索用户、好友申请与好友列表、创建/加入/退出班级
+- 安全防刷：注册/登录验证码与限频、登录失败锁定、AI 代理按用户/IP 限频
+- 管理员用户管理：GET /api/admin/users、POST /api/admin/users/{id}/reset-password
+- 学习报告：GET /api/reports/summary 聚合练习记录
 - 在线课时：GET /api/lessons 合并静态与在线课时，管理员可维护在线课时
 - AI 代理：POST /api/chat（复用原 server.py 协议，API Key 可走服务端环境变量）
-- 同进程托管静态站点（仅暴露 index.html、favicon.svg、css/、js/）
+- 同进程托管静态站点（仅暴露 index.html、favicon.svg、manifest.webmanifest、sw.js、css/、js/、icons/）
 
 启动：
     python3 backend/app.py
@@ -64,7 +67,7 @@ from backend.security import (
     verify_password,
 )
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 MAX_CHAT_BODY = 1_000_000
 MAX_CHAT_MESSAGES = 40
 MAX_CHAT_MESSAGE_CHARS = 8_000
@@ -92,11 +95,15 @@ ALLOWED_MODES = (
     "review",
 )
 ALLOWED_MODE_SET = set(ALLOWED_MODES)
-STATIC_SUBDIRS = ("css", "js")
+STATIC_SUBDIRS = ("css", "js", "icons")
 STATIC_FILES = {
     "index.html": "text/html; charset=utf-8",
     "favicon.svg": "image/svg+xml",
+    "manifest.webmanifest": "application/manifest+json",
+    "sw.js": "application/javascript; charset=utf-8",
 }
+TEMP_PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+TEMP_PASSWORD_LENGTH = 10
 
 logger = logging.getLogger("kanacho.backend")
 
@@ -119,6 +126,8 @@ class ApiError(Exception):
 class CredentialsBody(BaseModel):
     username: str = ""
     password: str = ""
+    captchaId: str = ""
+    captchaAnswer: str = ""
 
 
 class ChangePasswordBody(BaseModel):
@@ -278,18 +287,204 @@ def require_admin(request: Request) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# 安全防刷：验证码、限频、登录失败限制
+# ---------------------------------------------------------------------------
+
+
+def _client_ip(request: Request) -> str:
+    real = (request.headers.get("x-real-ip") or "").strip()
+    if real:
+        return real[:64]
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if forwarded:
+        return forwarded[:64]
+    client = request.client
+    return (client.host if client and client.host else "unknown")[:64]
+
+
+def _check_rate_limit(
+    request: Request,
+    bucket: str,
+    key: str,
+    limit: int,
+    window: int,
+    message_tpl: str,
+    code: str = "rate_limited",
+) -> None:
+    limit = max(1, int(limit))
+    window = max(1, int(window))
+    now = time.monotonic()
+    state = request.app.state
+    full_key = bucket + ":" + key
+    with state.rate_lock:
+        events = state.rate_events.get(full_key)
+        if events is None:
+            events = []
+            state.rate_events[full_key] = events
+        cutoff = now - window
+        while events and events[0] <= cutoff:
+            events.pop(0)
+        if len(events) >= limit:
+            retry_after = max(1, int(events[0] + window - now + 0.999))
+            raise ApiError(
+                429,
+                message_tpl % retry_after,
+                code,
+                {"Retry-After": str(retry_after)},
+            )
+        events.append(now)
+        if len(state.rate_events) > 2000:
+            for stale_key in list(state.rate_events.keys()):
+                stale = state.rate_events.get(stale_key)
+                if stale is None:
+                    continue
+                while stale and stale[0] <= cutoff:
+                    stale.pop(0)
+                if not stale and stale_key != full_key:
+                    state.rate_events.pop(stale_key, None)
+
+
+def issue_captcha(request: Request) -> Dict[str, Any]:
+    settings = _settings(request)
+    state = request.app.state
+    now = time.monotonic()
+    ttl = max(30, int(settings.captcha_ttl))
+    a = secrets.randbelow(8) + 2
+    b = secrets.randbelow(8) + 2
+    if secrets.randbelow(2) == 0:
+        question = "%d + %d = ?" % (a, b)
+        answer = str(a + b)
+    else:
+        if b >= a:
+            a, b = b + 1, a
+        question = "%d - %d = ?" % (a, b)
+        answer = str(a - b)
+    captcha_id = secrets.token_urlsafe(18)
+    with state.captcha_lock:
+        cutoff = now - max(60, ttl * 2)
+        for key in [k for k, v in state.captcha_items.items() if v.get("expires", 0) <= now]:
+            state.captcha_items.pop(key, None)
+        if len(state.captcha_items) > 2000:
+            oldest = sorted(
+                state.captcha_items, key=lambda k: state.captcha_items[k].get("created", 0)
+            )[:500]
+            for key in oldest:
+                state.captcha_items.pop(key, None)
+        state.captcha_items[captcha_id] = {
+            "answer": answer,
+            "expires": now + ttl,
+            "created": now,
+        }
+    expires_at = utcnow() + timedelta(seconds=ttl)
+    return {
+        "captchaId": captcha_id,
+        "question": question,
+        "expiresIn": ttl,
+        "expiresAt": iso_utc(expires_at),
+    }
+
+
+def _consume_captcha(request: Request, captcha_id: str, captcha_answer: str) -> None:
+    cid = (captcha_id or "").strip()
+    answer = (captcha_answer or "").strip()
+    if len(cid) > 64 or len(answer) > 16:
+        raise ApiError(400, "验证码不正确，请刷新后重试。", "captcha_invalid")
+    state = request.app.state
+    now = time.monotonic()
+    item = None
+    with state.captcha_lock:
+        if cid:
+            item = state.captcha_items.pop(cid, None)
+    if not item or item.get("expires", 0) <= now:
+        raise ApiError(400, "验证码已失效，请刷新后重试。", "captcha_invalid")
+    if not answer or not secrets.compare_digest(str(item.get("answer", "")), answer):
+        raise ApiError(400, "验证码不正确，请重新输入。", "captcha_invalid")
+
+
+def _login_failure_key(request: Request, username: str) -> str:
+    return username.casefold() + "|" + _client_ip(request)
+
+
+def _check_login_failures(request: Request, username: str, settings: Settings) -> None:
+    key = _login_failure_key(request, username)
+    limit = max(1, int(settings.login_failure_limit))
+    window = max(1, int(settings.login_failure_window))
+    now = time.monotonic()
+    state = request.app.state
+    with state.login_fail_lock:
+        events = state.login_failures.get(key)
+        if events is None:
+            return
+        cutoff = now - window
+        while events and events[0] <= cutoff:
+            events.pop(0)
+        if not events:
+            state.login_failures.pop(key, None)
+            return
+        if len(events) >= limit:
+            retry_after = max(1, int(events[0] + window - now + 0.999))
+            raise ApiError(
+                429,
+                "登录失败次数过多，请稍后再试（%d 秒）。" % retry_after,
+                "too_many_attempts",
+                {"Retry-After": str(retry_after)},
+            )
+
+
+def _record_login_failure(request: Request, username: str, settings: Settings) -> None:
+    key = _login_failure_key(request, username)
+    window = max(1, int(settings.login_failure_window))
+    now = time.monotonic()
+    state = request.app.state
+    cutoff = now - window
+    with state.login_fail_lock:
+        events = state.login_failures.get(key)
+        if events is None:
+            events = []
+            state.login_failures[key] = events
+        while events and events[0] <= cutoff:
+            events.pop(0)
+        events.append(now)
+        if len(state.login_failures) > 2000:
+            for stale_key in list(state.login_failures.keys()):
+                stale = state.login_failures.get(stale_key)
+                if stale is None:
+                    continue
+                while stale and stale[0] <= cutoff:
+                    stale.pop(0)
+                if not stale:
+                    state.login_failures.pop(stale_key, None)
+
+
+def _clear_login_failures(request: Request, username: str) -> None:
+    key = _login_failure_key(request, username)
+    state = request.app.state
+    with state.login_fail_lock:
+        state.login_failures.pop(key, None)
+
+
+# ---------------------------------------------------------------------------
 # 账号
 # ---------------------------------------------------------------------------
 
 
 def register_user(payload: CredentialsBody, request: Request) -> JSONResponse:
+    settings = _settings(request)
+    _check_rate_limit(
+        request,
+        "register",
+        _client_ip(request),
+        settings.register_rate_limit,
+        settings.auth_rate_window,
+        "注册过于频繁，请稍后再试（%d 秒）。",
+    )
     try:
         username = validate_username(payload.username)
         password = validate_password(payload.password)
     except ValueError as exc:
         raise ApiError(400, str(exc), "invalid_input") from exc
+    _consume_captcha(request, payload.captchaId, payload.captchaAnswer)
 
-    settings = _settings(request)
     conn = db_connect(settings)
     try:
         with conn.cursor() as cur:
@@ -334,14 +529,24 @@ def register_user(payload: CredentialsBody, request: Request) -> JSONResponse:
 
 
 def login_user(payload: CredentialsBody, request: Request) -> JSONResponse:
+    settings = _settings(request)
+    _check_rate_limit(
+        request,
+        "login",
+        _client_ip(request),
+        settings.login_rate_limit,
+        settings.auth_rate_window,
+        "登录尝试过于频繁，请稍后再试（%d 秒）。",
+    )
     username = (payload.username or "").strip()
     password = payload.password or ""
     if not username or not password:
         raise ApiError(400, "请输入用户名和密码。", "invalid_input")
     if len(username) > 64 or len(password) > 256:
         raise ApiError(401, "用户名或密码错误。", "invalid_credentials")
+    _check_login_failures(request, username, settings)
+    _consume_captcha(request, payload.captchaId, payload.captchaAnswer)
 
-    settings = _settings(request)
     conn = db_connect(settings)
     try:
         with conn.cursor() as cur:
@@ -353,7 +558,9 @@ def login_user(payload: CredentialsBody, request: Request) -> JSONResponse:
             row = cur.fetchone()
             if not row or not verify_password(password, row["password_hash"]):
                 conn.rollback()
+                _record_login_failure(request, username, settings)
                 raise ApiError(401, "用户名或密码错误。", "invalid_credentials")
+            _clear_login_failures(request, username)
             if _is_configured_admin(settings, row["username"]) and not row["is_admin"]:
                 cur.execute("UPDATE users SET is_admin = 1 WHERE id = %s", (row["id"],))
                 row["is_admin"] = 1
@@ -461,6 +668,188 @@ def delete_account(request: Request) -> Dict[str, Any]:
     finally:
         conn.close()
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# 管理员用户管理
+# ---------------------------------------------------------------------------
+
+
+def list_admin_users(request: Request) -> Dict[str, Any]:
+    require_admin(request)
+    settings = _settings(request)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT u.id, u.username, u.created_at, u.is_admin, "
+                "COUNT(p.id) AS practice_count, MAX(p.created_at) AS last_practice_at "
+                "FROM users u LEFT JOIN practice_records p ON p.user_id = u.id "
+                "GROUP BY u.id, u.username, u.created_at, u.is_admin "
+                "ORDER BY u.id ASC"
+            )
+            rows = cur.fetchall() or []
+    finally:
+        conn.close()
+    items = []
+    for row in rows:
+        item = _user_json(row, settings)
+        item["practiceCount"] = int(row.get("practice_count") or 0)
+        item["lastPracticeAt"] = iso_utc(row.get("last_practice_at"))
+        items.append(item)
+    return {"count": len(items), "users": items}
+
+
+def _generate_temp_password() -> str:
+    body = "".join(
+        secrets.choice(TEMP_PASSWORD_ALPHABET) for _ in range(TEMP_PASSWORD_LENGTH)
+    )
+    return "Kana-" + body
+
+
+def admin_reset_password(user_id: int, request: Request) -> Dict[str, Any]:
+    admin = require_admin(request)
+    if user_id <= 0:
+        raise ApiError(404, "用户不存在。", "user_not_found")
+    if int(user_id) == int(admin["id"]):
+        raise ApiError(
+            400, "不能在后台重置自己的密码，请使用修改密码功能。", "cannot_reset_self"
+        )
+    settings = _settings(request)
+    temporary_password = _generate_temp_password()
+    new_hash = hash_password(temporary_password)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, username, created_at, is_admin FROM users WHERE id = %s FOR UPDATE",
+                (user_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                conn.rollback()
+                raise ApiError(404, "用户不存在。", "user_not_found")
+            cur.execute(
+                "UPDATE users SET password_hash = %s WHERE id = %s",
+                (new_hash, user_id),
+            )
+            cur.execute("DELETE FROM sessions WHERE user_id = %s", (user_id,))
+        conn.commit()
+    except ApiError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "temporaryPassword": temporary_password,
+        "user": _user_json(row, settings),
+        "message": "已重置该用户密码，请将临时密码告知用户并提醒登录后及时修改。",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 学习报告
+# ---------------------------------------------------------------------------
+
+
+def get_report_summary(request: Request) -> Dict[str, Any]:
+    user = require_user(request)
+    settings = _settings(request)
+    today = utcnow().date()
+    start_day = today - timedelta(days=6)
+    start_dt = datetime(start_day.year, start_day.month, start_day.day)
+    conn = db_connect(settings)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS sessions, COALESCE(SUM(time_ms), 0) AS time_ms, "
+                "COALESCE(ROUND(AVG(accuracy)), 0) AS accuracy, "
+                "COALESCE(MAX(accuracy), 0) AS best_accuracy "
+                "FROM practice_records WHERE user_id = %s",
+                (user["id"],),
+            )
+            total_row = cur.fetchone() or {}
+            cur.execute(
+                "SELECT mode, COUNT(*) AS sessions, COALESCE(SUM(time_ms), 0) AS time_ms, "
+                "COALESCE(ROUND(AVG(accuracy)), 0) AS accuracy "
+                "FROM practice_records WHERE user_id = %s "
+                "GROUP BY mode ORDER BY sessions DESC, mode ASC",
+                (user["id"],),
+            )
+            mode_rows = cur.fetchall() or []
+            cur.execute(
+                "SELECT DATE(created_at) AS day, COUNT(*) AS sessions, "
+                "COALESCE(SUM(time_ms), 0) AS time_ms, "
+                "COALESCE(ROUND(AVG(accuracy)), 0) AS accuracy, "
+                "COALESCE(SUM(accuracy), 0) AS accuracy_sum "
+                "FROM practice_records WHERE user_id = %s AND created_at >= %s "
+                "GROUP BY DATE(created_at) ORDER BY day ASC",
+                (user["id"], start_dt),
+            )
+            day_rows = cur.fetchall() or []
+    finally:
+        conn.close()
+
+    def _date_text(value: Any) -> str:
+        if hasattr(value, "strftime"):
+            return value.strftime("%Y-%m-%d")
+        return str(value or "")[:10]
+
+    days = []
+    active_days = 0
+    week_sessions = 0
+    week_time_ms = 0
+    week_accuracy_sum = 0
+    for row in day_rows:
+        sessions = int(row.get("sessions") or 0)
+        if sessions <= 0:
+            continue
+        active_days += 1
+        week_sessions += sessions
+        week_time_ms += int(row.get("time_ms") or 0)
+        week_accuracy_sum += int(row.get("accuracy_sum") or 0)
+        days.append(
+            {
+                "date": _date_text(row.get("day")),
+                "sessions": sessions,
+                "timeMs": int(row.get("time_ms") or 0),
+                "accuracy": int(row.get("accuracy") or 0),
+            }
+        )
+    week_accuracy = (
+        int(round(week_accuracy_sum / week_sessions)) if week_sessions else 0
+    )
+    by_mode = [
+        {
+            "mode": row["mode"],
+            "sessions": int(row.get("sessions") or 0),
+            "timeMs": int(row.get("time_ms") or 0),
+            "accuracy": int(row.get("accuracy") or 0),
+        }
+        for row in mode_rows
+    ]
+    return {
+        "ok": True,
+        "generatedAt": iso_utc(utcnow()),
+        "totals": {
+            "sessions": int(total_row.get("sessions") or 0),
+            "timeMs": int(total_row.get("time_ms") or 0),
+            "accuracy": int(total_row.get("accuracy") or 0),
+            "bestAccuracy": int(total_row.get("best_accuracy") or 0),
+        },
+        "week": {
+            "days": 7,
+            "activeDays": active_days,
+            "sessions": week_sessions,
+            "timeMs": week_time_ms,
+            "accuracy": week_accuracy,
+        },
+        "byMode": by_mode,
+        "days": days,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1592,6 +1981,30 @@ def _perform_upstream_request(
         raise _ChatProxyError(502, "代理请求失败：%s" % exc) from exc
 
 
+def _chat_user_from_request(request: Request) -> Optional[Dict[str, Any]]:
+    token = (request.headers.get("x-kanacho-token") or "").strip()
+    if not token or len(token) > 256:
+        return None
+    settings = _settings(request)
+    try:
+        conn = db_connect(settings)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT s.user_id, u.username FROM sessions s "
+                    "JOIN users u ON u.id = s.user_id "
+                    "WHERE s.token_hash = %s AND s.expires_at > UTC_TIMESTAMP() LIMIT 1",
+                    (hash_token(token),),
+                )
+                row = cur.fetchone()
+        finally:
+            conn.close()
+        return row
+    except Exception as exc:  # noqa: BLE001 - 登录态校验失败时降级为匿名限频
+        logger.warning("chat 登录态校验失败，按匿名限频处理：%s", exc)
+        return None
+
+
 async def chat_proxy(request: Request, base: Optional[str] = None) -> Response:
     settings = _settings(request)
     content_length = request.headers.get("content-length")
@@ -1649,6 +2062,21 @@ async def chat_proxy(request: Request, base: Optional[str] = None) -> Response:
     if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) and max_tokens > 0:
         out_payload["max_tokens"] = min(max_tokens, 4096)
 
+    chat_user = await run_in_threadpool(_chat_user_from_request, request)
+    chat_rate_key = (
+        "user:%d" % int(chat_user["user_id"])
+        if chat_user
+        else "ip:" + _client_ip(request)
+    )
+    _check_rate_limit(
+        request,
+        "chat",
+        chat_rate_key,
+        settings.chat_rate_limit,
+        settings.chat_rate_window,
+        "AI 请求过于频繁，请稍后再试（%d 秒）。",
+    )
+
     auth = (request.headers.get("authorization") or "").strip()
     api_key = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     if not api_key:
@@ -1698,6 +2126,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.state.settings = settings
     app.state.score_rate_lock = threading.Lock()
     app.state.score_rate_events = {}
+    app.state.rate_lock = threading.Lock()
+    app.state.rate_events = {}
+    app.state.captcha_lock = threading.Lock()
+    app.state.captcha_items = {}
+    app.state.login_fail_lock = threading.Lock()
+    app.state.login_failures = {}
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next: Any) -> Response:
@@ -1713,7 +2147,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             allow_origins=list(settings.cors_origins),
             allow_credentials=False,
             allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_headers=["Authorization", "Content-Type", "X-Kanacho-Token"],
             max_age=600,
         )
 
@@ -1783,6 +2217,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 },
             )
         return {"ok": True, "version": APP_VERSION, "database": "ok"}
+
+    @app.get("/api/auth/captcha")
+    def captcha_endpoint(request: Request) -> Dict[str, Any]:
+        return issue_captcha(request)
 
     @app.post("/api/auth/register", status_code=201)
     def register_endpoint(payload: CredentialsBody, request: Request) -> JSONResponse:
@@ -1897,6 +2335,18 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def admin_lesson_delete_endpoint(lesson_id: str, request: Request) -> Dict[str, Any]:
         return delete_admin_lesson(lesson_id, request)
 
+    @app.get("/api/admin/users")
+    def admin_users_endpoint(request: Request) -> Dict[str, Any]:
+        return list_admin_users(request)
+
+    @app.post("/api/admin/users/{user_id}/reset-password")
+    def admin_reset_password_endpoint(user_id: int, request: Request) -> Dict[str, Any]:
+        return admin_reset_password(user_id, request)
+
+    @app.get("/api/reports/summary")
+    def report_summary_endpoint(request: Request) -> Dict[str, Any]:
+        return get_report_summary(request)
+
     @app.post("/api/chat")
     async def chat_endpoint(request: Request, base: Optional[str] = None) -> Response:
         return await chat_proxy(request, base)
@@ -1932,6 +2382,27 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         if not favicon_path.is_file():
             raise ApiError(404, "资源不存在。", "not_found")
         return FileResponse(favicon_path, media_type="image/svg+xml")
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest_file() -> FileResponse:
+        manifest_path = static_dir / "manifest.webmanifest"
+        if not manifest_path.is_file():
+            raise ApiError(404, "资源不存在。", "not_found")
+        response = FileResponse(
+            manifest_path, media_type=STATIC_FILES["manifest.webmanifest"]
+        )
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker_file() -> FileResponse:
+        sw_path = static_dir / "sw.js"
+        if not sw_path.is_file():
+            raise ApiError(404, "资源不存在。", "not_found")
+        response = FileResponse(sw_path, media_type=STATIC_FILES["sw.js"])
+        response.headers["Cache-Control"] = "no-cache"
+        response.headers["Service-Worker-Allowed"] = "/"
+        return response
 
     for subdir in STATIC_SUBDIRS:
         directory = static_dir / subdir

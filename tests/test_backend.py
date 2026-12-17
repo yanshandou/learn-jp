@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""かな帖 v1.5.0 后端 API 测试（FastAPI TestClient + 真实 MariaDB/MySQL）。
+"""かな帖 v1.6.0 后端 API 测试（FastAPI TestClient + 真实 MariaDB/MySQL）。
 
 默认使用独立的测试数据库（kanacho_test），不会改动正式库数据。
 数据库连接沿用环境变量 / .env：
@@ -103,6 +103,42 @@ def bearer(token):
     return {"Authorization": "Bearer " + token}
 
 
+CAPTCHA_QUESTION_RE = re.compile(r"^(\d+)\s*([+-])\s*(\d+)\s*=\s*\?$")
+
+
+def solve_captcha(client, headers=None):
+    res = client.get("/api/auth/captcha", headers=headers or {})
+    if res.status_code != 200:
+        raise AssertionError("获取验证码失败：%s %s" % (res.status_code, res.text))
+    data = res.json()
+    match = CAPTCHA_QUESTION_RE.match(str(data.get("question", "")).strip())
+    if not match:
+        raise AssertionError("验证码题面格式异常：%r" % data.get("question"))
+    a = int(match.group(1))
+    b = int(match.group(3))
+    answer = a + b if match.group(2) == "+" else a - b
+    return data, str(answer)
+
+
+def captcha_fields(client, headers=None):
+    data, answer = solve_captcha(client, headers=headers)
+    return {"captchaId": data["captchaId"], "captchaAnswer": answer}
+
+
+def post_register(client, username, password="secret123", headers=None, **extra):
+    payload = {"username": username, "password": password}
+    payload.update(captcha_fields(client, headers=headers))
+    payload.update(extra)
+    return client.post("/api/auth/register", json=payload, headers=headers or {})
+
+
+def post_login(client, username, password="secret123", headers=None, **extra):
+    payload = {"username": username, "password": password}
+    payload.update(captcha_fields(client, headers=headers))
+    payload.update(extra)
+    return client.post("/api/auth/login", json=payload, headers=headers or {})
+
+
 def clean_db(settings):
     conn = db_connect(settings)
     try:
@@ -147,6 +183,13 @@ def test_security_unit():
             T.check(False, label + "应被拒绝")
         except ValueError as exc:
             T.check(has_cjk(str(exc)), label + "给出中文提示")
+    for raw, label in [("123456", "常见弱密码"), ("password", "常见英文弱密码"), ("aaaaaaa", "重复字符密码")]:
+        try:
+            validate_password(raw)
+            T.check(False, label + "应被拒绝")
+        except ValueError as exc:
+            T.check(has_cjk(str(exc)), label + "给出中文提示")
+    T.eq(validate_password("kana2026"), "kana2026", "易用强度规则的正常密码通过")
 
     hashed = hash_password("secret123")
     parts = hashed.split("$")
@@ -316,7 +359,7 @@ def test_schema_and_static(client, settings):
     T.eq(res.status_code, 200, "健康检查返回 200")
     T.eq(
         res.json(),
-        {"ok": True, "version": "1.5.0", "database": "ok"},
+        {"ok": True, "version": "1.6.0", "database": "ok"},
         "健康检查 JSON 包含版本与数据库状态",
     )
     T.eq(res.headers.get("cache-control"), "no-store", "API 响应禁止缓存")
@@ -335,6 +378,39 @@ def test_schema_and_static(client, settings):
         res = client.get(asset)
         T.eq(res.status_code, 200, "静态资源 %s 返回 200" % asset)
         T.check(len(res.content) > 100, "静态资源 %s 内容非空" % asset)
+
+    T.check('rel="manifest"' in html and "manifest.webmanifest" in html, "首页声明 PWA manifest")
+    T.check("apple-touch-icon" in html and "icons/icon-192.png" in html, "首页声明本地 PWA 图标")
+    res = client.get("/manifest.webmanifest")
+    T.eq(res.status_code, 200, "PWA manifest 返回 200")
+    T.check("manifest+json" in res.headers.get("content-type", ""), "manifest Content-Type 正确")
+    T.eq(res.headers.get("cache-control"), "no-cache", "manifest 使用 no-cache")
+    manifest = res.json()
+    T.eq(manifest.get("display"), "standalone", "manifest 使用 standalone 显示模式")
+    T.eq(manifest.get("start_url"), "./index.html", "manifest start_url 使用相对路径")
+    icon_srcs = [item.get("src") for item in manifest.get("icons", [])]
+    T.check(
+        "icons/icon-192.png" in icon_srcs and "icons/icon-512.png" in icon_srcs and "icons/icon-maskable-512.png" in icon_srcs,
+        "manifest 包含本地 192/512/maskable 图标",
+    )
+    T.check(all(not str(src).startswith(("http:", "https:", "//")) for src in icon_srcs), "manifest 图标无外链")
+    res = client.get("/sw.js")
+    T.eq(res.status_code, 200, "Service Worker 脚本返回 200")
+    T.check("javascript" in res.headers.get("content-type", ""), "sw.js Content-Type 正确")
+    T.eq(res.headers.get("cache-control"), "no-cache", "sw.js 使用 no-cache")
+    T.eq(res.headers.get("service-worker-allowed"), "/", "sw.js 允许根作用域")
+    sw_text = res.text
+    T.check("kanacho-static-" in sw_text and "caches.open" in sw_text and "skipWaiting" in sw_text, "sw.js 包含版本缓存与更新策略")
+    T.check("/api/" in sw_text and "authorization" in sw_text.lower(), "sw.js 明确跳过 API 与鉴权请求")
+    T.check("http://" not in sw_text and "https://" not in sw_text, "sw.js 不包含外部链接")
+    for icon in ("/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png", "/icons/apple-touch-icon.png"):
+        res = client.get(icon)
+        T.eq(res.status_code, 200, "PWA 图标 %s 返回 200" % icon)
+        T.check(res.content[:8] == b"\x89PNG\r\n\x1a\n", "PWA 图标 %s 是 PNG 图片" % icon)
+        T.check(len(res.content) > 500, "PWA 图标 %s 内容有效" % icon)
+    T.check("manifest.webmanifest" in (ROOT / "index.html").read_text(encoding="utf-8"), "静态首页引用 manifest")
+    for rel in ("manifest.webmanifest", "sw.js", "icons/icon-192.png", "icons/icon-512.png"):
+        T.check("http://" not in (ROOT / rel).read_bytes().decode("utf-8", "ignore") and "https://" not in (ROOT / rel).read_bytes().decode("utf-8", "ignore"), "PWA 资源 %s 无外链" % rel)
     for forbidden in (
         "/backend/app.py",
         "/backend/schema.sql",
@@ -345,6 +421,8 @@ def test_schema_and_static(client, settings):
         "/server.py",
         "/README.md",
         "/tests/smoke.py",
+        "/backend/config.py",
+        "/backend/db.py",
         "/js/../.env",
         "/js/%2e%2e/.env",
         "/css/..%2fbackend/app.py",
@@ -394,7 +472,7 @@ def test_auth(client, settings):
     )
     check_error(res, 422, "validation_error", "注册非法 JSON")
 
-    res = client.post("/api/auth/register", json={"username": "测试用户_01", "password": "secret123"})
+    res = post_register(client, "测试用户_01", "secret123")
     T.eq(res.status_code, 201, "注册成功返回 201")
     reg = res.json()
     token_reg = reg.get("token", "")
@@ -404,12 +482,12 @@ def test_auth(client, settings):
     T.check(re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", reg.get("expiresAt", "")), "注册返回过期时间")
     T.check("password" not in json.dumps(reg).lower() and "hash" not in json.dumps(reg).lower(), "注册响应不泄露密码哈希")
 
-    res = client.post("/api/auth/register", json={"username": "测试用户_01", "password": "other123"})
+    res = post_register(client, "测试用户_01", "other123")
     check_error(res, 409, "username_taken", "重复用户名注册")
-    res = client.post("/api/auth/register", json={"username": " 测试用户_01 ", "password": "other123"})
+    res = post_register(client, " 测试用户_01 ", "other123")
     check_error(res, 409, "username_taken", "用户名去空白后重复注册")
 
-    res = client.post("/api/auth/register", json={"username": "alice", "password": "secret123"})
+    res = post_register(client, "alice", "secret123")
     T.eq(res.status_code, 201, "注册第二个用户（相同密码）成功")
     token_alice = res.json()["token"]
     alice_id = res.json()["user"]["id"]
@@ -440,11 +518,11 @@ def test_auth(client, settings):
     check_error(res, 400, "invalid_input", "登录缺少密码")
     res = client.post("/api/auth/login", json={})
     check_error(res, 400, "invalid_input", "登录缺少字段")
-    res = client.post("/api/auth/login", json={"username": "nobody", "password": "secret123"})
+    res = post_login(client, "nobody", "secret123")
     check_error(res, 401, "invalid_credentials", "登录不存在用户")
-    res = client.post("/api/auth/login", json={"username": "测试用户_01", "password": "wrongpass"})
+    res = post_login(client, "测试用户_01", "wrongpass")
     check_error(res, 401, "invalid_credentials", "登录密码错误")
-    res = client.post("/api/auth/login", json={"username": " 测试用户_01 ", "password": "secret123"})
+    res = post_login(client, " 测试用户_01 ", "secret123")
     T.eq(res.status_code, 200, "正确账号密码登录成功")
     login = res.json()
     token_login = login["token"]
@@ -487,7 +565,7 @@ def test_auth(client, settings):
     check_error(res, 401, "unauthorized", "过期 token 被拒绝")
     res = client.get("/api/auth/me", headers=bearer(token_reg))
     T.eq(res.status_code, 200, "另一条未过期会话仍有效")
-    res = client.post("/api/auth/login", json={"username": "测试用户_01", "password": "secret123"})
+    res = post_login(client, "测试用户_01", "secret123")
     T.eq(res.status_code, 200, "过期后重新登录成功")
     token_login2 = res.json()["token"]
 
@@ -515,11 +593,11 @@ def test_account_management(client, settings):
     res = client.delete("/api/account")
     check_error(res, 401, "unauthorized", "未登录注销账号")
 
-    res = client.post("/api/auth/register", json={"username": "pwduser", "password": "oldpass123"})
+    res = post_register(client, "pwduser", "oldpass123")
     T.eq(res.status_code, 201, "注册修改密码测试用户")
     pwd_uid = res.json()["user"]["id"]
     token_a = res.json()["token"]
-    res = client.post("/api/auth/login", json={"username": "pwduser", "password": "oldpass123"})
+    res = post_login(client, "pwduser", "oldpass123")
     T.eq(res.status_code, 200, "同一用户第二次登录")
     token_b = res.json()["token"]
 
@@ -574,17 +652,17 @@ def test_account_management(client, settings):
     T.eq(res.status_code, 200, "修改密码的当前会话保持有效")
     res = client.get("/api/auth/me", headers=bearer(token_b))
     check_error(res, 401, "unauthorized", "其他设备会话已退出")
-    res = client.post("/api/auth/login", json={"username": "pwduser", "password": "oldpass123"})
+    res = post_login(client, "pwduser", "oldpass123")
     check_error(res, 401, "invalid_credentials", "旧密码不能再登录")
-    res = client.post("/api/auth/login", json={"username": "pwduser", "password": "newpass123"})
+    res = post_login(client, "pwduser", "newpass123")
     T.eq(res.status_code, 200, "新密码可以登录")
     token_new = res.json()["token"]
 
-    res = client.post("/api/auth/register", json={"username": "deluser", "password": "secret123"})
+    res = post_register(client, "deluser", "secret123")
     T.eq(res.status_code, 201, "注册待注销测试用户")
     del_uid = res.json()["user"]["id"]
     del_token_a = res.json()["token"]
-    res = client.post("/api/auth/login", json={"username": "deluser", "password": "secret123"})
+    res = post_login(client, "deluser", "secret123")
     T.eq(res.status_code, 200, "待注销用户第二次登录")
     del_token_b = res.json()["token"]
     res = client.put("/api/sync", headers=bearer(del_token_a), json={"data": {"progress": {"total": 1}}})
@@ -604,7 +682,7 @@ def test_account_management(client, settings):
         check_error(res, 401, "unauthorized", "注销后%s失效" % label)
     res = client.get("/api/sync", headers=bearer(del_token_a))
     check_error(res, 401, "unauthorized", "注销后无法访问同步数据")
-    res = client.post("/api/auth/login", json={"username": "deluser", "password": "secret123"})
+    res = post_login(client, "deluser", "secret123")
     check_error(res, 401, "invalid_credentials", "注销后账号无法登录")
     res = client.delete("/api/account", headers=bearer(del_token_a))
     check_error(res, 401, "unauthorized", "注销后重复注销被拒绝")
@@ -628,7 +706,7 @@ def test_account_management(client, settings):
 
 def test_sync(client, settings, alice_token):
     print("\n== 云同步 ==")
-    res = client.post("/api/auth/login", json={"username": "测试用户_01", "password": "secret123"})
+    res = post_login(client, "测试用户_01", "secret123")
     token = res.json()["token"]
 
     res = client.get("/api/sync")
@@ -792,7 +870,7 @@ def test_scores_and_leaderboard(client, settings, token):
     check_error(res, 401, "unauthorized", "无效 token 提交成绩")
 
     def fresh_user(name, password="secret123"):
-        r = client.post("/api/auth/register", json={"username": name, "password": password})
+        r = post_register(client, name, password)
         assert r.status_code == 201, (name, r.status_code, r.text)
         return r.json()["token"]
 
@@ -1090,7 +1168,7 @@ def test_admin_lessons(client, settings):
     admin_settings = replace(settings, admin_usernames=("lessonadmin",))
     admin_client = TestClient(create_app(admin_settings), raise_server_exceptions=False)
 
-    res = admin_client.post("/api/auth/register", json={"username": "lessonadmin", "password": "secret123"})
+    res = post_register(admin_client, "lessonadmin", "secret123")
     T.eq(res.status_code, 201, "注册管理员配置中的用户")
     admin_token = res.json()["token"]
     T.eq(res.json()["user"].get("isAdmin"), True, "注册时按 ADMIN_USERNAMES 标记 isAdmin")
@@ -1103,11 +1181,11 @@ def test_admin_lessons(client, settings):
     finally:
         conn.close()
 
-    res = client.post("/api/auth/register", json={"username": "normaluser", "password": "secret123"})
+    res = post_register(client, "normaluser", "secret123")
     T.eq(res.status_code, 201, "注册普通用户")
     normal_token = res.json()["token"]
     T.eq(res.json()["user"].get("isAdmin"), False, "普通用户 isAdmin 为 false")
-    res = client.post("/api/auth/login", json={"username": "lessonadmin", "password": "secret123"})
+    res = post_login(client, "lessonadmin", "secret123")
     T.eq(res.status_code, 200, "管理员登录成功")
     T.eq(res.json()["user"].get("isAdmin"), True, "管理员登录响应保留 isAdmin")
     admin_login_token = res.json()["token"]
@@ -1298,7 +1376,7 @@ def test_friends_classes(client, settings):
     client.app.state.score_rate_events.clear()
 
     def make_user(username):
-        res = client.post("/api/auth/register", json={"username": username, "password": "secret123"})
+        res = post_register(client, username, "secret123")
         assert res.status_code == 201, (username, res.status_code, res.text)
         data = res.json()
         return data["user"]["id"], data["token"]
@@ -1738,9 +1816,9 @@ def test_db_unavailable(settings):
     T.check("数据库" in message, "数据库错误提示中文说明")
     health = res.json()
     T.eq(health.get("ok"), False, "数据库不可用时健康检查 ok 为 false")
-    T.eq(health.get("version"), "1.5.0", "数据库不可用时健康检查仍返回版本")
+    T.eq(health.get("version"), "1.6.0", "数据库不可用时健康检查仍返回版本")
     T.eq(health.get("database"), "unavailable", "数据库不可用时健康检查 database 状态为 unavailable")
-    res = client.post("/api/auth/register", json={"username": "validname", "password": "secret123"})
+    res = post_register(client, "validname", "secret123")
     check_error(res, 503, "database_unavailable", "数据库不可用注册接口")
     res = client.get("/api/leaderboard")
     check_error(res, 503, "database_unavailable", "数据库不可用排行榜接口")
@@ -1748,8 +1826,340 @@ def test_db_unavailable(settings):
     T.check(res.status_code in (400, 502), "chat 在数据库不可用不影响参数校验/代理逻辑")
 
 
+def test_security_hardening(settings):
+    print("\n== 安全防刷：验证码 / 限频 / 登录失败限制 / 密码强度 ==")
+    clean_db(settings)
+    app_settings = replace(
+        settings,
+        register_rate_limit=50,
+        login_rate_limit=50,
+        login_failure_limit=3,
+        login_failure_window=300,
+        auth_rate_window=60,
+    )
+    client = TestClient(create_app(app_settings), raise_server_exceptions=False)
+
+    res = client.get("/api/auth/captcha")
+    T.eq(res.status_code, 200, "验证码接口免登录返回 200")
+    captcha = res.json()
+    T.check(
+        isinstance(captcha.get("captchaId"), str) and len(captcha["captchaId"]) >= 16,
+        "验证码返回高熵 captchaId",
+    )
+    T.check(
+        bool(re.match(r"^\d+\s*[+-]\s*\d+\s*=\s*\?$", captcha.get("question", ""))),
+        "验证码返回算术题面",
+    )
+    T.check(isinstance(captcha.get("expiresAt"), str) and captcha.get("expiresIn", 0) > 0, "验证码返回有效期")
+    T.eq(res.headers.get("cache-control"), "no-store", "验证码接口禁止缓存")
+
+    cap_wrong, ans_wrong = solve_captcha(client)
+    wrong_answer = str(int(ans_wrong) + 1)
+    res = client.post(
+        "/api/auth/register",
+        json={
+            "username": "secuser",
+            "password": "secret123",
+            "captchaId": cap_wrong["captchaId"],
+            "captchaAnswer": wrong_answer,
+        },
+    )
+    check_error(res, 400, "captcha_invalid", "注册验证码错误被拒绝")
+    res = client.post(
+        "/api/auth/register",
+        json={
+            "username": "secuser",
+            "password": "secret123",
+            "captchaId": cap_wrong["captchaId"],
+            "captchaAnswer": ans_wrong,
+        },
+    )
+    check_error(res, 400, "captcha_invalid", "验证码错误后立即作废不可复用")
+    res = client.post("/api/auth/register", json={"username": "secuser", "password": "secret123"})
+    check_error(res, 400, "captcha_invalid", "注册缺少验证码被拒绝")
+    res = client.post(
+        "/api/auth/register",
+        json={"username": "secuser", "password": "secret123", "captchaId": "not-a-real-id", "captchaAnswer": "1"},
+    )
+    check_error(res, 400, "captcha_invalid", "无效验证码 ID 被拒绝")
+
+    res = post_register(client, "secuser", "secret123")
+    T.eq(res.status_code, 201, "携带有效验证码注册成功")
+    sec_token = res.json()["token"]
+    cap_once, ans_once = solve_captcha(client)
+    res = client.post(
+        "/api/auth/login",
+        json={
+            "username": "secuser",
+            "password": "secret123",
+            "captchaId": cap_once["captchaId"],
+            "captchaAnswer": ans_once,
+        },
+    )
+    T.eq(res.status_code, 200, "登录携带有效验证码成功")
+    res = client.post(
+        "/api/auth/login",
+        json={
+            "username": "secuser",
+            "password": "secret123",
+            "captchaId": cap_once["captchaId"],
+            "captchaAnswer": ans_once,
+        },
+    )
+    check_error(res, 400, "captcha_invalid", "同一验证码不能重复用于登录")
+    res = client.post("/api/auth/login", json={"username": "secuser", "password": "secret123"})
+    check_error(res, 400, "captcha_invalid", "登录缺少验证码被拒绝")
+
+    res = post_register(client, "weakuser", "123456")
+    message = check_error(res, 400, "invalid_input", "注册拒绝常见弱密码")
+    T.check("密码" in message, "弱密码错误提示说明密码要求")
+    res = post_register(client, "weakuser2", "aaaaaaa")
+    check_error(res, 400, "invalid_input", "注册拒绝重复字符密码")
+
+    # 登录失败次数限制（同用户名 + IP）
+    res = post_register(client, "lockuser", "secret123")
+    T.eq(res.status_code, 201, "注册登录失败测试用户")
+    for attempt in range(3):
+        res = post_login(client, "lockuser", "wrongpass")
+        check_error(res, 401, "invalid_credentials", "登录失败计数第 %d 次" % (attempt + 1))
+    res = post_login(client, "lockuser", "secret123")
+    message = check_error(res, 429, "too_many_attempts", "登录失败达上限后即使密码正确也被临时锁定")
+    T.check("登录失败" in message and "稍后" in message, "登录锁定提示中文说明原因")
+    retry_after = res.headers.get("retry-after", "")
+    T.check(retry_after.isdigit() and int(retry_after) > 0, "登录锁定返回 Retry-After")
+    res = post_login(client, "lockuser", "secret123", headers={"X-Forwarded-For": "10.3.3.4"})
+    T.eq(res.status_code, 200, "其他 IP 不受该用户名锁定影响")
+
+    res = post_register(client, "clearuser", "secret123")
+    T.eq(res.status_code, 201, "注册失败计数清零测试用户")
+    for attempt in range(2):
+        res = post_login(client, "clearuser", "wrongpass")
+        check_error(res, 401, "invalid_credentials", "清零测试失败第 %d 次" % (attempt + 1))
+    res = post_login(client, "clearuser", "secret123")
+    T.eq(res.status_code, 200, "失败未达上限时正确密码登录成功")
+    for attempt in range(2):
+        res = post_login(client, "clearuser", "wrongpass")
+        check_error(res, 401, "invalid_credentials", "登录成功清零后再次失败第 %d 次" % (attempt + 1))
+    res = post_login(client, "clearuser", "secret123")
+    T.eq(res.status_code, 200, "登录成功后失败计数已清零")
+
+    # 注册 / 登录按 IP 限频（独立小阈值实例）
+    rate_settings = replace(settings, register_rate_limit=2, login_rate_limit=2, auth_rate_window=60)
+    rate_client = TestClient(create_app(rate_settings), raise_server_exceptions=False)
+    ip_headers = {"X-Forwarded-For": "10.7.7.7"}
+    for index in range(2):
+        res = post_register(rate_client, "rateu%d" % index, headers=ip_headers)
+        T.eq(res.status_code, 201, "限频阈值内第 %d 次注册成功" % (index + 1))
+    res = post_register(rate_client, "rateu2", headers=ip_headers)
+    message = check_error(res, 429, "rate_limited", "注册超过阈值返回 429")
+    T.check("频繁" in message and "稍后" in message, "注册限频中文提示")
+    T.check(res.headers.get("retry-after", "").isdigit(), "注册限频返回 Retry-After")
+    res = post_register(rate_client, "rateu3", headers={"X-Forwarded-For": "10.7.7.8"})
+    T.eq(res.status_code, 201, "不同 IP 的注册不受影响")
+
+    login_ip = {"X-Forwarded-For": "10.7.7.9"}
+    for index in range(2):
+        res = post_login(rate_client, "rateu0", "wrongpass", headers=login_ip)
+        check_error(res, 401, "invalid_credentials", "登录限频阈值内第 %d 次请求" % (index + 1))
+    res = post_login(rate_client, "rateu0", "secret123", headers=login_ip)
+    message = check_error(res, 429, "rate_limited", "登录超过阈值返回 429")
+    T.check("频繁" in message and "稍后" in message, "登录限频中文提示")
+    T.check(res.headers.get("retry-after", "").isdigit(), "登录限频返回 Retry-After")
+    res = post_login(rate_client, "rateu0", "secret123", headers={"X-Forwarded-For": "10.7.7.10"})
+    T.eq(res.status_code, 200, "不同 IP 的登录不受影响")
+
+    # CORS 预检允许自定义会话头
+    res = client.options(
+        "/api/chat",
+        headers={
+            "Origin": "http://example.com",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "x-kanacho-token,content-type",
+        },
+    )
+    T.eq(res.status_code, 200, "CORS 预检允许 X-Kanacho-Token")
+    T.check("x-kanacho-token" in res.headers.get("access-control-allow-headers", "").lower(), "CORS 允许头包含 X-Kanacho-Token")
+    res = client.get("/api/auth/me", headers=bearer(sec_token))
+    T.eq(res.status_code, 200, "已有会话不受后续限频/锁定测试影响")
+
+
+def test_admin_users_and_reports(settings):
+    print("\n== 管理员用户管理与学习报告 ==")
+    clean_db(settings)
+    admin_settings = replace(
+        settings,
+        admin_usernames=("hardadmin",),
+        register_rate_limit=50,
+        login_rate_limit=50,
+        login_failure_limit=50,
+        score_rate_limit=50,
+    )
+    client = TestClient(create_app(admin_settings), raise_server_exceptions=False)
+
+    res = post_register(client, "hardadmin", "secret123")
+    T.eq(res.status_code, 201, "注册管理员用户")
+    admin_data = res.json()
+    admin_token = admin_data["token"]
+    admin_id = admin_data["user"]["id"]
+    T.eq(admin_data["user"].get("isAdmin"), True, "管理员账号 isAdmin 为 true")
+
+    res = post_register(client, "reportuser", "oldpass123")
+    T.eq(res.status_code, 201, "注册普通用户")
+    user_data = res.json()
+    user_token = user_data["token"]
+    user_id = user_data["user"]["id"]
+
+    res = client.get("/api/reports/summary")
+    check_error(res, 401, "unauthorized", "未登录无法查看学习报告")
+    res = client.get("/api/reports/summary", headers=bearer(user_token))
+    T.eq(res.status_code, 200, "无练习记录时报告接口返回 200")
+    empty_report = res.json()
+    T.eq(empty_report["totals"]["sessions"], 0, "无记录时报告总轮次为 0")
+    T.eq(empty_report["days"], [], "无记录时报告每日列表为空")
+    T.eq(empty_report["week"]["activeDays"], 0, "无记录时本周学习天数为 0")
+
+    for mode, time_ms, accuracy in [
+        ("kana2romaji", 3000, 80),
+        ("kana2romaji", 4000, 100),
+        ("flash", 2000, 50),
+    ]:
+        res = client.post(
+            "/api/scores",
+            headers=bearer(user_token),
+            json={"mode": mode, "timeMs": time_ms, "accuracy": accuracy, "detail": "report"},
+        )
+        T.eq(res.status_code, 201, "提交报告测试成绩 %s" % mode)
+
+    res = client.get("/api/reports/summary", headers=bearer(user_token))
+    T.eq(res.status_code, 200, "登录后获取学习报告成功")
+    report = res.json()
+    T.eq(report.get("ok"), True, "报告接口 ok 为 true")
+    T.eq(report["totals"], {"sessions": 3, "timeMs": 9000, "accuracy": 77, "bestAccuracy": 100}, "报告累计统计正确")
+    T.eq(report["week"]["sessions"], 3, "报告本周轮次正确")
+    T.eq(report["week"]["timeMs"], 9000, "报告本周用时正确")
+    T.eq(report["week"]["accuracy"], 77, "报告本周平均正确率正确")
+    T.eq(report["week"]["activeDays"], 1, "报告本周学习天数为 1")
+    modes = {item["mode"]: item for item in report["byMode"]}
+    T.eq(modes.get("kana2romaji", {}).get("sessions"), 2, "按模式统计 kana2romaji 轮次")
+    T.eq(modes.get("kana2romaji", {}).get("timeMs"), 7000, "按模式统计 kana2romaji 用时")
+    T.eq(modes.get("kana2romaji", {}).get("accuracy"), 90, "按模式统计 kana2romaji 正确率")
+    T.eq(modes.get("flash", {}).get("accuracy"), 50, "按模式统计 flash 正确率")
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    T.check(any(day.get("date") == today and day.get("sessions") == 3 for day in report["days"]), "报告每日趋势包含今天记录")
+
+    other_token = post_register(client, "noreport", "secret123").json()["token"]
+    res = client.get("/api/reports/summary", headers=bearer(other_token))
+    T.eq(res.json()["totals"]["sessions"], 0, "报告只统计当前用户自己的记录")
+
+    res = client.get("/api/admin/users")
+    check_error(res, 401, "unauthorized", "未登录无法访问管理员用户列表")
+    res = client.get("/api/admin/users", headers=bearer(user_token))
+    check_error(res, 403, "admin_required", "普通用户无法访问管理员用户列表")
+    res = client.get("/api/admin/users", headers=bearer(admin_token))
+    T.eq(res.status_code, 200, "管理员获取用户列表成功")
+    users_body = res.json()
+    T.eq(users_body.get("count"), 3, "管理员用户列表包含全部用户")
+    T.check("password" not in json.dumps(users_body).lower() and "hash" not in json.dumps(users_body).lower(), "管理员用户列表不泄露密码哈希")
+    by_name = {item["username"]: item for item in users_body["users"]}
+    T.eq(by_name["hardadmin"].get("isAdmin"), True, "用户列表标记管理员")
+    T.eq(by_name["reportuser"].get("practiceCount"), 3, "用户列表包含练习次数")
+    T.check(isinstance(by_name["reportuser"].get("lastPracticeAt"), str), "用户列表包含最近练习时间")
+    T.eq(by_name["noreport"].get("practiceCount"), 0, "无练习用户 practiceCount 为 0")
+    T.check(all("password" not in item for item in users_body["users"]), "用户列表项不含密码字段")
+
+    res = client.post("/api/admin/users/%d/reset-password" % admin_id, headers=bearer(admin_token), json={})
+    check_error(res, 400, "cannot_reset_self", "管理员不能重置自己的密码")
+    res = client.post("/api/admin/users/99999999/reset-password", headers=bearer(admin_token), json={})
+    check_error(res, 404, "user_not_found", "重置不存在用户返回 404")
+    res = client.post("/api/admin/users/%d/reset-password" % user_id, headers=bearer(user_token), json={})
+    check_error(res, 403, "admin_required", "普通用户不能重置他人密码")
+
+    res = client.post("/api/admin/users/%d/reset-password" % user_id, headers=bearer(admin_token), json={})
+    T.eq(res.status_code, 200, "管理员重置用户密码成功")
+    reset_body = res.json()
+    temp_password = reset_body.get("temporaryPassword", "")
+    T.check(reset_body.get("ok") is True, "重置密码响应 ok")
+    T.check(isinstance(temp_password, str) and len(temp_password) >= 10, "重置返回随机临时密码")
+    T.check(temp_password != "oldpass123", "临时密码不同于原密码")
+    T.check(has_cjk(reset_body.get("message")), "重置密码返回中文提示")
+    T.eq(reset_body.get("user", {}).get("username"), "reportuser", "重置响应包含目标用户")
+    T.check("password_hash" not in json.dumps(reset_body).lower() and "hash" not in json.dumps(reset_body).lower(), "重置响应不泄露密码哈希")
+    validate_password(temp_password)
+
+    res = client.get("/api/auth/me", headers=bearer(user_token))
+    check_error(res, 401, "unauthorized", "重置密码后目标用户旧会话失效")
+    res = post_login(client, "reportuser", "oldpass123")
+    check_error(res, 401, "invalid_credentials", "重置后旧密码不能登录")
+    res = post_login(client, "reportuser", temp_password)
+    T.eq(res.status_code, 200, "重置后可用临时密码登录")
+    temp_token = res.json()["token"]
+    res = client.post(
+        "/api/auth/change-password",
+        headers=bearer(temp_token),
+        json={"oldPassword": temp_password, "newPassword": "newpass123"},
+    )
+    T.eq(res.status_code, 200, "临时密码登录后可修改为正式密码")
+    res = post_login(client, "reportuser", "newpass123")
+    T.eq(res.status_code, 200, "修改后的正式密码可登录")
+    res = client.get("/api/admin/users", headers=bearer(admin_token))
+    T.eq(res.json()["count"], 3, "重置密码不影响用户列表完整性")
+
+
+def test_chat_rate_limit(settings):
+    print("\n== /api/chat 按用户限频 ==")
+    clean_db(settings)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockAIHandler)
+    server.daemon_threads = True
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    app_settings = replace(
+        settings,
+        ai_base_url="http://127.0.0.1:%d/v1" % port,
+        ai_api_key="chat-secret",
+        ai_timeout=1.0,
+        chat_rate_limit=2,
+        chat_rate_window=60,
+        register_rate_limit=50,
+        login_rate_limit=50,
+    )
+    client = TestClient(create_app(app_settings), raise_server_exceptions=False)
+    payload = {"model": "m", "messages": [{"role": "user", "content": "你好"}]}
+    try:
+        for index in range(2):
+            res = client.post("/api/chat", json=payload)
+            T.eq(res.status_code, 200, "匿名 IP 限频内第 %d 次 AI 请求成功" % (index + 1))
+        res = client.post("/api/chat", json=payload)
+        message = check_error(res, 429, "rate_limited", "匿名 IP 超过阈值返回 429")
+        T.check("AI" in message and "频繁" in message and "稍后" in message, "AI 限频中文提示")
+        T.check(res.headers.get("retry-after", "").isdigit(), "AI 限频返回 Retry-After")
+
+        res = post_register(client, "chatuser1", "secret123")
+        T.eq(res.status_code, 201, "注册 AI 限频测试用户 1")
+        token1 = res.json()["token"]
+        user_headers = {"X-Kanacho-Token": token1}
+        for index in range(2):
+            res = client.post("/api/chat", json=payload, headers=user_headers)
+            T.eq(res.status_code, 200, "登录用户限频内第 %d 次 AI 请求成功" % (index + 1))
+        res = client.post("/api/chat", json=payload, headers=user_headers)
+        message = check_error(res, 429, "rate_limited", "登录用户超过阈值返回 429")
+        T.check("频繁" in message, "登录用户 AI 限频中文提示")
+
+        res = post_register(client, "chatuser2", "secret123")
+        token2 = res.json()["token"]
+        res = client.post("/api/chat", json=payload, headers={"X-Kanacho-Token": token2})
+        T.eq(res.status_code, 200, "不同登录用户独立限频")
+
+        res = client.post("/api/chat", json=payload, headers={"X-Kanacho-Token": "invalid-token"})
+        check_error(res, 429, "rate_limited", "无效登录令牌降级为 IP 限频")
+        res = client.post("/api/chat", json=payload, headers={"X-Forwarded-For": "10.4.4.4"})
+        T.eq(res.status_code, 200, "不同匿名 IP 独立限频")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main():
-    print("かな帖 v1.5.0 后端 API 测试（测试库：%s）" % os.environ["DB_NAME"])
+    print("かな帖 v1.6.0 后端 API 测试（测试库：%s）" % os.environ["DB_NAME"])
     settings = Settings.from_env()
     try:
         init_database(settings)
@@ -1766,7 +2176,15 @@ def main():
         print("\n断言总数：%d，失败：%d（数据库集成测试已跳过）" % (T.total, len(T.failed)))
         sys.exit(1 if T.failed else 0)
 
-    app = create_app(settings)
+    app = create_app(
+        replace(
+            settings,
+            register_rate_limit=1000,
+            login_rate_limit=1000,
+            login_failure_limit=1000,
+            chat_rate_limit=1000,
+        )
+    )
     client = TestClient(app, raise_server_exceptions=False)
     tests = [
         ("安全工具", test_security_unit),
@@ -1822,6 +2240,21 @@ def main():
         except Exception as exc:
             traceback.print_exc()
             T.check(False, "数据库不可用 执行异常：%s" % exc)
+        try:
+            test_security_hardening(settings)
+        except Exception as exc:
+            traceback.print_exc()
+            T.check(False, "安全防刷 执行异常：%s" % exc)
+        try:
+            test_admin_users_and_reports(settings)
+        except Exception as exc:
+            traceback.print_exc()
+            T.check(False, "管理员用户管理与学习报告 执行异常：%s" % exc)
+        try:
+            test_chat_rate_limit(settings)
+        except Exception as exc:
+            traceback.print_exc()
+            T.check(False, "AI 限频 执行异常：%s" % exc)
     finally:
         try:
             clean_db(settings)

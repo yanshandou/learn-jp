@@ -480,7 +480,29 @@
     speechLab: null,
     leaderboardFilter: 'all',
     leaderboardScope: 'personal',
-    cloudForm: { serverUrl: null, username: '' },
+    cloudForm: { serverUrl: null, username: '', captchaAnswer: '' },
+    cloudCaptcha: { id: '', question: '', loading: false, error: '', expiresAt: '' },
+    adminUsers: {
+      open: false,
+      loading: false,
+      loaded: false,
+      error: '',
+      items: [],
+      busy: '',
+      busyId: '',
+      message: null,
+      resetResult: null
+    },
+    report: {
+      loading: false,
+      loaded: false,
+      error: '',
+      source: 'local',
+      cloud: null,
+      local: null,
+      seq: 0
+    },
+    pwa: { supported: false, registered: false, error: '', scope: '' },
     cloudBoard: {
       mode: 'all',
       scope: 'global',
@@ -3557,6 +3579,9 @@
     if (view === 'progress') {
       renderProgress();
     }
+    if (view === 'report') {
+      renderReport();
+    }
     if (!noScroll) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -6461,6 +6486,94 @@
     };
   }
 
+  function resetCaptchaState(clearAnswer) {
+    app.cloudCaptcha.id = '';
+    app.cloudCaptcha.question = '';
+    app.cloudCaptcha.loading = false;
+    app.cloudCaptcha.error = '';
+    app.cloudCaptcha.expiresAt = '';
+    app.cloudForm.captchaAnswer = '';
+    if (clearAnswer) {
+      var input = $('#cloud-captcha-answer');
+      if (input) input.value = '';
+    }
+    updateCaptchaUI();
+  }
+
+  function resetAdminUsersState() {
+    var state = app.adminUsers;
+    state.open = false;
+    state.loading = false;
+    state.loaded = false;
+    state.error = '';
+    state.items = [];
+    state.busy = '';
+    state.busyId = '';
+    state.message = null;
+    state.resetResult = null;
+  }
+
+  function resetReportState() {
+    app.report.loading = false;
+    app.report.loaded = false;
+    app.report.error = '';
+    app.report.source = 'local';
+    app.report.cloud = null;
+    app.report.local = null;
+    app.report.seq += 1;
+  }
+
+  function updateCaptchaUI() {
+    var captcha = app.cloudCaptcha;
+    var question = $('#cloud-captcha-question');
+    if (question) {
+      question.textContent = captcha.loading
+        ? '获取验证码中…'
+        : captcha.question || '点击获取验证码';
+      question.disabled = !!cloud.busy || captcha.loading;
+    }
+    var refresh = $('#cloud-captcha-refresh');
+    if (refresh) refresh.disabled = !!cloud.busy || captcha.loading;
+    var err = $('#cloud-captcha-error');
+    if (err) {
+      err.textContent = captcha.error || '';
+      err.hidden = !captcha.error;
+    }
+  }
+
+  function ensureCaptcha(force) {
+    if (app.cloudCaptcha.loading) return;
+    if (!force && app.cloudCaptcha.id) return;
+    app.cloudCaptcha.loading = true;
+    app.cloudCaptcha.error = '';
+    updateCaptchaUI();
+    cloudRequest('GET', '/api/auth/captcha', undefined, { auth: false })
+      .then(function (data) {
+        app.cloudCaptcha.loading = false;
+        if (
+          !data ||
+          typeof data.captchaId !== 'string' ||
+          !data.captchaId ||
+          typeof data.question !== 'string' ||
+          !data.question.trim()
+        ) {
+          throw makeCloudError('验证码数据不完整，请稍后重试。', 0, 'format');
+        }
+        app.cloudCaptcha.id = data.captchaId;
+        app.cloudCaptcha.question = data.question.trim().slice(0, 64);
+        app.cloudCaptcha.expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : '';
+        app.cloudCaptcha.error = '';
+        updateCaptchaUI();
+      })
+      .catch(function (err) {
+        app.cloudCaptcha.loading = false;
+        app.cloudCaptcha.id = '';
+        app.cloudCaptcha.question = '';
+        app.cloudCaptcha.error = '验证码加载失败：' + cloudErrorMessage(err);
+        updateCaptchaUI();
+      });
+  }
+
   function resetSocialState() {
     var s = app.social;
     s.loaded = false;
@@ -6576,6 +6689,8 @@
     cloud.lastSyncAt = '';
     cloud.syncVersion = 0;
     cloud.autoMessage = '';
+    resetAdminUsersState();
+    resetReportState();
     saveCloud();
   }
 
@@ -6784,6 +6899,183 @@
       msg.textContent = m && m.text ? m.text : '';
       msg.className = 'cloud-message' + (m && m.text && tone ? ' is-' + tone : '');
     }
+    updateCaptchaUI();
+  }
+
+  function loadAdminUsers() {
+    if (!isCloudAdmin() || app.adminUsers.loading) return;
+    var state = app.adminUsers;
+    state.open = true;
+    state.loading = true;
+    state.error = '';
+    state.message = null;
+    if (app.view === 'progress') renderProgress();
+    cloudRequest('GET', '/api/admin/users', undefined, { auth: true })
+      .then(function (data) {
+        state.loading = false;
+        if (!data || !Array.isArray(data.users)) {
+          throw makeCloudError('用户列表数据格式不正确。', 0, 'format');
+        }
+        state.items = data.users.map(function (item) {
+          return {
+            id: item.id || 0,
+            username: String(item.username || ''),
+            createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
+            isAdmin: !!item.isAdmin,
+            practiceCount: num(item.practiceCount),
+            lastPracticeAt: typeof item.lastPracticeAt === 'string' ? item.lastPracticeAt : ''
+          };
+        });
+        state.loaded = true;
+        state.error = '';
+        if (app.view === 'progress') renderProgress();
+      })
+      .catch(function (err) {
+        state.loading = false;
+        state.error = '加载用户列表失败：' + cloudErrorMessage(err);
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function adminResetPassword(userId, username) {
+    var state = app.adminUsers;
+    if (state.busy || !isCloudAdmin()) return;
+    if (!window.confirm('确定重置用户「' + username + '」的密码吗？该用户的所有登录会话将立即失效。')) {
+      return;
+    }
+    state.busy = userId;
+    state.busyId = userId;
+    state.error = '';
+    state.message = null;
+    state.resetResult = null;
+    if (app.view === 'progress') renderProgress();
+    cloudRequest(
+      'POST',
+      '/api/admin/users/' + encodeURIComponent(userId) + '/reset-password',
+      {},
+      { auth: true }
+    )
+      .then(function (data) {
+        state.busy = '';
+        state.busyId = '';
+        if (!data || typeof data.temporaryPassword !== 'string' || !data.temporaryPassword) {
+          throw makeCloudError('服务器没有返回临时密码。', 0, 'format');
+        }
+        state.resetResult = {
+          userId: userId,
+          username: (data.user && data.user.username) || username,
+          temporaryPassword: data.temporaryPassword
+        };
+        state.message = {
+          tone: 'ok',
+          text: (data && typeof data.message === 'string' && data.message) || '密码已重置。'
+        };
+        if (app.view === 'progress') renderProgress();
+      })
+      .catch(function (err) {
+        state.busy = '';
+        state.busyId = '';
+        state.message = { tone: 'error', text: '重置密码失败：' + cloudErrorMessage(err) };
+        if (app.view === 'progress') renderProgress();
+      });
+  }
+
+  function copyTempPassword() {
+    var result = app.adminUsers.resetResult;
+    if (!result || !result.temporaryPassword) return;
+    var text = result.temporaryPassword;
+    function done() {
+      toast('临时密码已复制');
+    }
+    function fallback() {
+      try {
+        var input = document.createElement('textarea');
+        input.value = text;
+        input.setAttribute('readonly', '');
+        input.style.position = 'fixed';
+        input.style.opacity = '0';
+        document.body.appendChild(input);
+        input.select();
+        var ok = document.execCommand && document.execCommand('copy');
+        document.body.removeChild(input);
+        if (ok) done();
+        else toast('复制失败，请手动选择临时密码复制');
+      } catch (err) {
+        toast('复制失败，请手动选择临时密码复制');
+      }
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function renderAdminUsersPanel() {
+    if (!isCloudAdmin()) return '';
+    var state = app.adminUsers;
+    var html =
+      '<section class="panel cloud-panel admin-users-panel" id="admin-users-panel" aria-labelledby="admin-users-title">' +
+      '<div class="panel-head">' +
+      '<div><h2 id="admin-users-title">用户管理</h2>' +
+      '<p class="panel-sub">管理员可查看注册用户并重置密码；重置后生成临时密码，不通过邮箱发送。</p></div>' +
+      '<button type="button" class="btn btn-soft btn-xs" id="admin-users-refresh"' + (state.loading ? ' disabled' : '') + '>' +
+      (state.open ? '刷新用户列表' : '加载用户列表') +
+      '</button>' +
+      '</div>';
+    if (state.message && state.message.text) {
+      var tone = /^(ok|error|info)$/.test(state.message.tone) ? state.message.tone : '';
+      html +=
+        '<p class="cloud-message' + (tone ? ' is-' + tone : '') + '" id="admin-users-message" role="status" aria-live="polite">' +
+        esc(state.message.text) +
+        '</p>';
+    }
+    if (state.resetResult) {
+      html +=
+        '<div class="admin-reset-result" id="admin-reset-result" role="status">' +
+        '<strong>已重置「' + esc(state.resetResult.username) + '」的密码</strong>' +
+        '<div class="admin-temp-row"><span>临时密码：</span>' +
+        '<code id="admin-temp-password">' + esc(state.resetResult.temporaryPassword) + '</code>' +
+        '<button type="button" class="btn btn-soft btn-xs" id="admin-copy-password">复制临时密码</button></div>' +
+        '<p class="admin-reset-hint">请通过安全方式告知用户，并提醒登录后及时修改密码；该用户原有登录会话已失效。</p>' +
+        '</div>';
+    }
+    if (state.loading) {
+      html += '<p class="cloud-auto-status" id="admin-users-loading">正在加载用户列表…</p>';
+    }
+    if (state.error) {
+      html += '<p class="cloud-message is-error" id="admin-users-error" role="alert">' + esc(state.error) + '</p>';
+    }
+    if (!state.open) {
+      html += '<p class="cloud-note" id="admin-users-empty">点击「加载用户列表」查看已注册用户。</p>';
+    } else if (state.loaded && !state.items.length && !state.loading) {
+      html += '<p class="cloud-note">暂无注册用户。</p>';
+    } else if (state.items.length) {
+      html += '<div class="admin-user-list" id="admin-user-list">';
+      state.items.forEach(function (item) {
+        var isSelf = cloud.user && Number(cloud.user.id) === Number(item.id);
+        var busy = Number(state.busyId) === Number(item.id);
+        var last = item.lastPracticeAt ? formatRecordDate(item.lastPracticeAt) : '暂无练习';
+        html +=
+          '<div class="admin-user-item" data-admin-user-id="' + escAttr(item.id) + '">' +
+          '<div class="admin-user-main">' +
+          '<strong>' + esc(item.username) + '</strong>' +
+          (item.isAdmin ? '<span class="admin-user-badge">管理员</span>' : '') +
+          (isSelf ? '<span class="admin-user-badge admin-user-self">当前账号</span>' : '') +
+          '<span class="admin-user-meta">ID #' + escAttr(item.id) + ' · 注册于 ' +
+          esc(item.createdAt ? formatRecordDate(item.createdAt) : '—') +
+          ' · 练习 ' + num(item.practiceCount) + ' 次 · 最近练习：' + esc(last) + '</span>' +
+          '</div>' +
+          '<button type="button" class="btn btn-ghost btn-xs danger-btn" data-admin-reset-password="' + escAttr(item.id) + '" data-admin-username="' + escAttr(item.username) + '"' +
+          (isSelf || state.busy ? ' disabled' : '') + '>' +
+          (isSelf ? '当前账号' : busy ? '重置中…' : '重置密码') +
+          '</button>' +
+          '</div>';
+      });
+      html += '</div>';
+    }
+    html += '</section>';
+    return html;
   }
 
   function renderCloudAccount() {
@@ -6825,11 +7117,24 @@
       '</label>' +
       '<label class="cloud-field" for="cloud-password"><span>密码</span>' +
       '<input type="password" id="cloud-password" name="password" maxlength="128" placeholder="至少 6 位" autocomplete="current-password"' + (busy ? ' disabled' : '') + '>' +
+      '<small class="cloud-field-hint">注册密码至少 6 位，避免常见弱密码或重复字符。</small>' +
       '</label>' +
+      '<div class="cloud-captcha-row">' +
+      '<label class="cloud-field cloud-captcha-field" for="cloud-captcha-answer"><span>安全验证</span>' +
+      '<input type="text" id="cloud-captcha-answer" name="captcha" maxlength="16" inputmode="numeric" placeholder="输入计算结果" autocomplete="off" spellcheck="false" value="' + escAttr(app.cloudForm.captchaAnswer || '') + '"' + (busy ? ' disabled' : '') + '>' +
+      '</label>' +
+      '<div class="cloud-captcha-question-wrap">' +
+      '<button type="button" class="cloud-captcha-question" id="cloud-captcha-question" title="点击刷新验证码"' + (busy || app.cloudCaptcha.loading ? ' disabled' : '') + '>' + esc(app.cloudCaptcha.loading ? '获取验证码中…' : (app.cloudCaptcha.question || '点击获取验证码')) + '</button>' +
+      '<button type="button" class="btn btn-ghost btn-xs" id="cloud-captcha-refresh"' + (busy || app.cloudCaptcha.loading ? ' disabled' : '') + '>换一题</button>' +
+      '</div>' +
+      '</div>' +
+      '<p class="cloud-captcha-error" id="cloud-captcha-error"' + (app.cloudCaptcha.error ? '' : ' hidden') + '>' + esc(app.cloudCaptcha.error || '') + '</p>' +
       '<div class="cloud-actions">' +
       '<button type="submit" class="btn btn-primary btn-xs" id="cloud-login"' + (busy ? ' disabled' : '') + '>登录</button>' +
       '<button type="button" class="btn btn-soft btn-xs" id="cloud-register"' + (busy ? ' disabled' : '') + '>注册并登录</button>' +
+      '<button type="button" class="btn btn-ghost btn-xs cloud-forgot-link" id="cloud-forgot-password" aria-expanded="false" aria-controls="cloud-forgot-hint">忘记密码？</button>' +
       '</div>' +
+      '<p class="cloud-forgot-hint" id="cloud-forgot-hint" hidden>忘记密码时请联系站点管理员：管理员可在后台重置密码并生成临时密码，不通过邮箱找回；登录后请及时修改密码。</p>' +
       '</form>' +
       '<div class="cloud-account-box" id="cloud-account-box"' + (logged ? '' : ' hidden') + '>' +
       '<p class="cloud-user-line"><strong>登录状态：</strong><span id="cloud-user-name">' +
@@ -6876,6 +7181,21 @@
       setCloudMessage('error', '请输入用户名和密码。');
       return;
     }
+    var answerEl = $('#cloud-captcha-answer');
+    var captchaAnswer = answerEl ? answerEl.value.trim() : (app.cloudForm.captchaAnswer || '').trim();
+    if (!app.cloudCaptcha.id) {
+      setCloudMessage(
+        'error',
+        app.cloudCaptcha.loading ? '验证码加载中，请稍候再试。' : '请先填写安全验证验证码。'
+      );
+      ensureCaptcha(true);
+      return;
+    }
+    if (!captchaAnswer) {
+      setCloudMessage('error', '请输入验证码答案。');
+      if (answerEl) answerEl.focus();
+      return;
+    }
     var serverUrl;
     try {
       serverUrl = normalizeServerUrl(currentServerInputValue());
@@ -6886,12 +7206,23 @@
     cloud.serverUrl = serverUrl;
     app.cloudForm.serverUrl = null;
     app.cloudForm.username = username;
+    app.cloudForm.captchaAnswer = captchaAnswer;
     saveCloud();
     cloud.busy = true;
     setCloudMessage('info', mode === 'register' ? '正在注册…' : '正在登录…');
     refreshCloudPanel();
     var path = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
-    cloudRequest('POST', path, { username: username, password: password }, { auth: false })
+    cloudRequest(
+      'POST',
+      path,
+      {
+        username: username,
+        password: password,
+        captchaId: app.cloudCaptcha.id,
+        captchaAnswer: captchaAnswer
+      },
+      { auth: false }
+    )
       .then(function (data) {
         if (
           !data ||
@@ -6915,6 +7246,9 @@
         cloud.busy = false;
         cloud.autoMessage = '';
         app.cloudForm.username = '';
+        resetCaptchaState(true);
+        resetAdminUsersState();
+        resetReportState();
         resetSocialState();
         resetCloudBoard();
         saveCloud();
@@ -6926,6 +7260,8 @@
       .catch(function (err) {
         cloud.busy = false;
         setCloudMessage('error', cloudErrorMessage(err));
+        resetCaptchaState(true);
+        ensureCaptcha(true);
         refreshCloudPanel();
       });
   }
@@ -6936,6 +7272,9 @@
     resetSocialState();
     resetCloudBoard();
     resetCourseAdminState();
+    resetAdminUsersState();
+    resetReportState();
+    resetCaptchaState(true);
     app.cloudForm.username = '';
     saveCloud();
     setCloudMessage(tone || 'ok', message);
@@ -7131,6 +7470,8 @@
     app.leaderboardFilter = 'all';
     app.practiceScreen = 'setup';
     resetCloudBoard();
+    resetAdminUsersState();
+    resetReportState();
     cloud.busy = false;
     cloud.autoMessage = '';
     cloud.lastSyncAt =
@@ -8043,6 +8384,7 @@
     }
     app.audioCtx = null;
     invalidateLeaderboardBoards();
+    resetReportState();
     applyTheme();
     renderChart();
     renderGoalCards();
@@ -8092,6 +8434,442 @@
       toast('读取导入文件失败');
     };
     reader.readAsText(file);
+  }
+
+  /* ---------------- Learning report ---------------- */
+
+  function reportDateKeyFromIso(iso) {
+    var date = new Date(iso);
+    if (!isFinite(date.getTime())) return '';
+    return localDateKey(date);
+  }
+
+  function reportLastSevenKeys() {
+    var keys = [];
+    for (var i = 6; i >= 0; i -= 1) keys.push(dateKeyDaysAgo(i));
+    return keys;
+  }
+
+  function reportWeekdayLabel(key) {
+    var parts = String(key || '').split('-');
+    if (parts.length !== 3) return '';
+    var date = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    var names = ['日', '一', '二', '三', '四', '五', '六'];
+    return '周' + (names[date.getDay()] || '');
+  }
+
+  function formatReportDuration(ms) {
+    var totalSec = Math.max(0, Math.round(num(ms) / 1000));
+    if (!totalSec) return '0 秒';
+    if (totalSec < 60) return totalSec + ' 秒';
+    var minutes = Math.floor(totalSec / 60);
+    var seconds = totalSec % 60;
+    if (minutes < 60) return seconds ? minutes + ' 分 ' + seconds + ' 秒' : minutes + ' 分钟';
+    var hours = Math.floor(minutes / 60);
+    var remMin = minutes % 60;
+    return remMin ? hours + ' 小时 ' + remMin + ' 分' : hours + ' 小时';
+  }
+
+  function buildLocalReport() {
+    var weekKeys = reportLastSevenKeys();
+    var dayMap = {};
+    weekKeys.forEach(function (key) {
+      dayMap[key] = {
+        date: key,
+        sessions: 0,
+        timeMs: 0,
+        accuracySum: 0,
+        accuracy: null,
+        answered: 0,
+        correct: 0,
+        active: false,
+        fromCloud: false,
+        cloudSessions: 0
+      };
+    });
+    var records = Array.isArray(store.records) ? store.records : [];
+    var totalTimeMs = 0;
+    var recordAccuracySum = 0;
+    var recordSessions = 0;
+    var byModeMap = {};
+    var weekTimeMs = 0;
+    records.forEach(function (record) {
+      if (!record || typeof record !== 'object') return;
+      var timeMs = num(record.timeMs);
+      var accuracy = Math.min(100, num(record.accuracy));
+      var mode = typeof record.category === 'string' && record.category ? record.category : 'other';
+      totalTimeMs += timeMs;
+      recordAccuracySum += accuracy;
+      recordSessions += 1;
+      if (!byModeMap[mode]) {
+        byModeMap[mode] = {
+          mode: mode,
+          label: categoryLabel(mode),
+          sessions: 0,
+          timeMs: 0,
+          accuracySum: 0,
+          answered: 0,
+          correct: 0
+        };
+      }
+      byModeMap[mode].sessions += 1;
+      byModeMap[mode].timeMs += timeMs;
+      byModeMap[mode].accuracySum += accuracy;
+      var dayKey = reportDateKeyFromIso(record.date);
+      if (dayMap[dayKey]) {
+        dayMap[dayKey].sessions += 1;
+        dayMap[dayKey].timeMs += timeMs;
+        dayMap[dayKey].accuracySum += accuracy;
+        dayMap[dayKey].active = true;
+        weekTimeMs += timeMs;
+      }
+    });
+    var goalDays = store.goal && store.goal.days ? store.goal.days : {};
+    weekKeys.forEach(function (key) {
+      var day = dayMap[key];
+      var g = goalDays[key];
+      if (g && num(g.answered) > 0) {
+        day.answered = num(g.answered);
+        day.correct = Math.min(num(g.correct), day.answered);
+        day.active = true;
+      }
+      if (day.sessions > 0) {
+        day.accuracy = Math.round(day.accuracySum / day.sessions);
+      } else if (day.answered > 0) {
+        day.accuracy = Math.round((day.correct / day.answered) * 100);
+      }
+    });
+    var weekDays = weekKeys.map(function (key) {
+      return dayMap[key];
+    });
+    var weekActiveDays = weekDays.reduce(function (total, day) {
+      return total + (day.active ? 1 : 0);
+    }, 0);
+    var stats = store.stats || {};
+    var statsByMode = stats.byMode && typeof stats.byMode === 'object' ? stats.byMode : {};
+    Object.keys(statsByMode).forEach(function (mode) {
+      var item = statsByMode[mode];
+      if (!item || !num(item.answered)) return;
+      if (!byModeMap[mode]) {
+        byModeMap[mode] = {
+          mode: mode,
+          label: categoryLabel(mode),
+          sessions: num(item.sessions),
+          timeMs: 0,
+          accuracySum: 0,
+          answered: 0,
+          correct: 0
+        };
+      }
+      byModeMap[mode].answered = num(item.answered);
+      byModeMap[mode].correct = Math.min(num(item.correct), byModeMap[mode].answered);
+      if (!byModeMap[mode].sessions && num(item.sessions)) byModeMap[mode].sessions = num(item.sessions);
+    });
+    var byMode = Object.keys(byModeMap)
+      .map(function (mode) {
+        var item = byModeMap[mode];
+        var accuracy = null;
+        if (item.sessions) accuracy = Math.round(item.accuracySum / item.sessions);
+        else if (item.answered) accuracy = Math.round((item.correct / item.answered) * 100);
+        return {
+          mode: item.mode,
+          label: item.label,
+          sessions: item.sessions,
+          timeMs: item.timeMs,
+          accuracy: accuracy,
+          answered: item.answered,
+          correct: item.correct
+        };
+      })
+      .sort(function (a, b) {
+        return b.sessions - a.sessions || b.answered - a.answered || (a.mode < b.mode ? -1 : a.mode > b.mode ? 1 : 0);
+      });
+    var totalSessions = num(stats.sessions);
+    if (!totalSessions && recordSessions) totalSessions = recordSessions;
+    var totalAccuracy = num(stats.total)
+      ? Math.round((num(stats.correct) / num(stats.total)) * 100)
+      : recordSessions
+        ? Math.round(recordAccuracySum / recordSessions)
+        : null;
+    var known = countKnown();
+    var review = countReview();
+    var totalKana = ALL.length || 1;
+    var completedLessons = 0;
+    if (store.course && store.course.completed) {
+      completedLessons = Object.keys(store.course.completed).filter(function (id) {
+        return store.course.completed[id];
+      }).length;
+    }
+    return {
+      source: 'local',
+      weekDays: weekDays,
+      weekActiveDays: weekActiveDays,
+      weekTimeMs: weekTimeMs,
+      totalSessions: totalSessions,
+      totalTimeMs: totalTimeMs,
+      accuracy: totalAccuracy,
+      byMode: byMode,
+      streak: goalStreak(),
+      stamps: countGoalStamps(),
+      known: known,
+      review: review,
+      totalKana: ALL.length,
+      masteryPercent: Math.round((known / totalKana) * 100),
+      completedLessons: completedLessons,
+      totalLessons: COURSE_LESSONS.length,
+      srsDue: countSrsDue()
+    };
+  }
+
+  function mergeCloudReport(local, cloudData) {
+    if (!cloudData || !cloudData.totals || !num(cloudData.totals.sessions)) return local;
+    var cloudDays = {};
+    (Array.isArray(cloudData.days) ? cloudData.days : []).forEach(function (row) {
+      if (row && typeof row.date === 'string') cloudDays[row.date] = row;
+    });
+    var weekDays = local.weekDays.map(function (day) {
+      var cloudRow = cloudDays[day.date];
+      var merged = {
+        date: day.date,
+        sessions: day.sessions,
+        timeMs: day.timeMs,
+        accuracy: day.accuracy,
+        accuracySum: day.accuracySum,
+        answered: day.answered,
+        correct: day.correct,
+        active: day.active,
+        fromCloud: false,
+        cloudSessions: 0
+      };
+      if (cloudRow && num(cloudRow.sessions) > 0) {
+        merged.cloudSessions = num(cloudRow.sessions);
+        merged.timeMs = Math.max(num(day.timeMs), num(cloudRow.timeMs));
+        merged.accuracy = Math.min(100, num(cloudRow.accuracy));
+        merged.active = true;
+        merged.fromCloud = true;
+      }
+      return merged;
+    });
+    var weekActiveDays = weekDays.reduce(function (total, day) {
+      return total + (day.active ? 1 : 0);
+    }, 0);
+    var weekTimeMs = weekDays.reduce(function (total, day) {
+      return total + num(day.timeMs);
+    }, 0);
+    var byMode = (Array.isArray(cloudData.byMode) ? cloudData.byMode : []).map(function (row) {
+      return {
+        mode: row.mode,
+        label: categoryLabel(row.mode),
+        sessions: num(row.sessions),
+        timeMs: num(row.timeMs),
+        accuracy: num(row.accuracy),
+        answered: 0,
+        correct: 0
+      };
+    });
+    return {
+      source: 'cloud',
+      weekDays: weekDays,
+      weekActiveDays: weekActiveDays,
+      weekTimeMs: weekTimeMs,
+      totalSessions: num(cloudData.totals.sessions),
+      totalTimeMs: num(cloudData.totals.timeMs),
+      accuracy: num(cloudData.totals.accuracy),
+      byMode: byMode,
+      streak: local.streak,
+      stamps: local.stamps,
+      known: local.known,
+      review: local.review,
+      totalKana: local.totalKana,
+      masteryPercent: local.masteryPercent,
+      completedLessons: local.completedLessons,
+      totalLessons: local.totalLessons,
+      srsDue: local.srsDue,
+      cloudSessions: num(cloudData.totals.sessions),
+      cloudBestAccuracy: num(cloudData.totals.bestAccuracy)
+    };
+  }
+
+  function reportHTML(data, state) {
+    var sourceText = state.loading
+      ? '正在结合云端练习记录…'
+      : data.source === 'cloud'
+        ? '已结合云端练习记录（共 ' + num(data.totalSessions) + ' 条）'
+        : '本地统计（未登录或云端暂无练习记录）';
+    var html =
+      '<div class="panel progress-panel report-panel" id="report-overview">' +
+      '<div class="panel-head report-head">' +
+      '<div><h2>本周概览</h2><p class="panel-sub">近 7 天（含今天）学习情况 · <span id="report-source" data-source="' + escAttr(data.source) + '">' + esc(sourceText) + '</span></p></div>' +
+      '<button type="button" class="btn btn-soft btn-xs" id="report-refresh"' + (state.loading ? ' disabled' : '') + '>' + (state.loading ? '刷新中…' : '刷新报告') + '</button>' +
+      '</div>';
+    if (state.error) {
+      html +=
+        '<p class="cloud-message is-error" id="report-error" role="alert">云端报告加载失败，已显示本地统计：' +
+        esc(state.error) +
+        '</p>';
+    }
+    html +=
+      '<div class="report-stats stats-grid">' +
+      '<div class="stat-card report-stat" data-report-card="week-days"><span class="stat-label">本周学习天数</span><strong data-report-week-days>' + num(data.weekActiveDays) + '</strong><small>天 · 近 7 天</small></div>' +
+      '<div class="stat-card report-stat" data-report-card="week-time"><span class="stat-label">本周总用时</span><strong data-report-week-time>' + esc(formatReportDuration(data.weekTimeMs)) + '</strong><small>近 7 天练习用时</small></div>' +
+      '<div class="stat-card report-stat" data-report-card="sessions"><span class="stat-label">练习轮次</span><strong data-report-sessions>' + num(data.totalSessions) + '</strong><small>' + (data.source === 'cloud' ? '含云端记录' : '本地记录') + '</small></div>' +
+      '<div class="stat-card report-stat" data-report-card="accuracy"><span class="stat-label">总正确率</span><strong data-report-accuracy>' + (data.accuracy === null ? '—' : num(data.accuracy) + '%') + '</strong><small>' + (data.source === 'cloud' ? '云端平均正确率' : '本地累计正确率') + '</small></div>' +
+      '<div class="stat-card report-stat" data-report-card="total-time"><span class="stat-label">累计总用时</span><strong data-report-total-time>' + esc(formatReportDuration(data.totalTimeMs)) + '</strong><small>全部练习记录</small></div>' +
+      '<div class="stat-card report-stat" data-report-card="streak"><span class="stat-label">连续学习</span><strong data-report-streak>' + num(data.streak) + '</strong><small>天</small></div>' +
+      '<div class="stat-card report-stat" data-report-card="stamps"><span class="stat-label">累计印章</span><strong data-report-stamps>' + num(data.stamps) + '</strong><small>枚</small></div>' +
+      '<div class="stat-card report-stat" data-report-card="mastery"><span class="stat-label">掌握进度</span><strong data-report-mastery>' + num(data.masteryPercent) + '%</strong><small>已掌握 ' + num(data.known) + ' / ' + num(data.totalKana) + '</small></div>' +
+      '</div>' +
+      '</div>';
+
+    html +=
+      '<div class="panel progress-panel report-panel" id="report-trend">' +
+      '<div class="panel-head"><div><h2>正确率趋势</h2><p class="panel-sub">近 7 天每日正确率与练习用时</p></div></div>' +
+      '<div class="report-trend-chart" role="list" aria-label="近 7 天正确率趋势">';
+    data.weekDays.forEach(function (day) {
+      var acc =
+        typeof day.accuracy === 'number' && isFinite(day.accuracy)
+          ? Math.max(0, Math.min(100, Math.round(day.accuracy)))
+          : null;
+      var height = acc === null ? 0 : Math.max(4, acc);
+      var sessions = day.fromCloud ? day.cloudSessions : day.sessions;
+      html +=
+        '<div class="report-day-col' + (day.active ? ' is-active' : '') + (day.fromCloud ? ' is-cloud' : '') + '" role="listitem" data-report-day="' + escAttr(day.date) + '" data-report-day-sessions="' + num(sessions) + '" data-report-day-accuracy="' + (acc === null ? '' : acc) + '" data-report-day-time="' + num(day.timeMs) + '">' +
+        '<span class="report-day-value">' + (acc === null ? '—' : acc + '%') + '</span>' +
+        '<div class="report-day-bar"><i style="height:' + height + '%"></i></div>' +
+        '<span class="report-day-date">' + esc(day.date.slice(5)) + '</span>' +
+        '<span class="report-day-week">' + esc(reportWeekdayLabel(day.date)) + '</span>' +
+        '<span class="report-day-meta">' + (sessions ? sessions + ' 轮 · ' + esc(formatReportDuration(day.timeMs)) : '未练习') + '</span>' +
+        '</div>';
+    });
+    html += '</div></div>';
+
+    html +=
+      '<div class="panel progress-panel report-panel" id="report-modes">' +
+      '<div class="panel-head"><div><h2>按练习模式</h2><p class="panel-sub">' +
+      (data.source === 'cloud' ? '基于云端练习记录' : '基于本机答题统计与练习记录') +
+      '</p></div></div>';
+    if (!data.byMode.length) {
+      html += '<div class="empty-state"><strong>还没有练习记录</strong>去练习场完成一轮，这里会显示各模式的正确率与用时。</div>';
+    } else {
+      data.byMode.forEach(function (row) {
+        var acc =
+          row.accuracy === null || typeof row.accuracy === 'undefined'
+            ? null
+            : Math.max(0, Math.min(100, Math.round(row.accuracy)));
+        html +=
+          '<div class="report-mode-row" data-report-mode="' + escAttr(row.mode) + '">' +
+          '<span class="report-mode-name">' + esc(row.label) + '</span>' +
+          '<div class="mode-bar"><i style="width:' + (acc === null ? 0 : acc) + '%"></i></div>' +
+          '<span class="report-mode-acc">' + (acc === null ? '—' : acc + '%') + '</span>' +
+          '<span class="report-mode-sub">' +
+          (num(row.sessions) ? num(row.sessions) + ' 轮' : num(row.answered) ? num(row.answered) + ' 题' : '未练习') +
+          (num(row.timeMs) ? ' · ' + esc(formatReportDuration(row.timeMs)) : '') +
+          '</span>' +
+          '</div>';
+      });
+    }
+    html += '</div>';
+
+    html +=
+      '<div class="panel progress-panel report-panel" id="report-mastery-panel">' +
+      '<div class="panel-head"><div><h2>掌握进度</h2><p class="panel-sub">已掌握假名、待复习与课程完成情况</p></div></div>' +
+      '<div class="report-mastery-row"><span>已掌握假名</span>' +
+      '<div class="report-mastery-bar"><i id="report-mastery-fill" style="width:' + num(data.masteryPercent) + '%"></i></div>' +
+      '<strong>' + num(data.known) + ' / ' + num(data.totalKana) + '</strong></div>' +
+      '<div class="report-mastery-meta">' +
+      '<span>待复习假名：<b data-report-review>' + num(data.review) + '</b></span>' +
+      '<span>到期复习：<b data-report-srs-due>' + num(data.srsDue) + '</b></span>' +
+      '<span>已完成课程：<b data-report-lessons>' + num(data.completedLessons) + ' / ' + num(data.totalLessons) + '</b></span>' +
+      '<span>连续学习：<b>' + num(data.streak) + '</b> 天</span>' +
+      '<span>累计印章：<b>' + num(data.stamps) + '</b> 枚</span>' +
+      '</div>' +
+      '<div class="report-actions">' +
+      '<button type="button" class="btn btn-soft btn-xs" data-report-go="practice">去练习</button>' +
+      '<button type="button" class="btn btn-ghost btn-xs" data-report-go="course">看课程</button>' +
+      '</div>' +
+      '</div>';
+    return html;
+  }
+
+  function paintReport() {
+    var container = $('#report-content');
+    if (!container) return;
+    var state = app.report;
+    var local = state.local || buildLocalReport();
+    var data = state.cloud ? mergeCloudReport(local, state.cloud) : local;
+    state.source = data.source;
+    container.innerHTML = reportHTML(data, state);
+  }
+
+  function renderReport() {
+    var container = $('#report-content');
+    if (!container) return;
+    var state = app.report;
+    state.local = buildLocalReport();
+    state.loaded = true;
+    if (!isCloudLoggedIn()) {
+      state.seq += 1;
+      state.loading = false;
+      state.error = '';
+      state.cloud = null;
+      paintReport();
+      return;
+    }
+    state.seq += 1;
+    var seq = state.seq;
+    state.loading = true;
+    state.error = '';
+    state.cloud = null;
+    paintReport();
+    cloudRequest('GET', '/api/reports/summary', undefined, { auth: true })
+      .then(function (summary) {
+        if (seq !== state.seq) return;
+        state.loading = false;
+        if (!summary || typeof summary !== 'object' || !summary.totals || !Array.isArray(summary.days)) {
+          throw makeCloudError('学习报告数据格式不正确。', 0, 'format');
+        }
+        state.cloud = summary;
+        state.error = '';
+        if (app.view === 'report') paintReport();
+      })
+      .catch(function (err) {
+        if (seq !== state.seq) return;
+        state.loading = false;
+        state.error = cloudErrorMessage(err);
+        if (app.view === 'report') paintReport();
+      });
+  }
+
+  /* ---------------- PWA ---------------- */
+
+  function registerServiceWorker() {
+    var pwa = app.pwa;
+    pwa.supported = false;
+    pwa.registered = false;
+    pwa.error = '';
+    pwa.scope = '';
+    try {
+      var protocol = location.protocol;
+      var host = location.hostname;
+      var secure =
+        protocol === 'https:' ||
+        (protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1'));
+      if (!secure || !('serviceWorker' in navigator)) return;
+      pwa.supported = true;
+      navigator.serviceWorker
+        .register('sw.js')
+        .then(function (registration) {
+          pwa.registered = true;
+          pwa.error = '';
+          pwa.scope = registration && registration.scope ? String(registration.scope) : '';
+        })
+        .catch(function (err) {
+          pwa.registered = false;
+          pwa.error = err && err.message ? String(err.message) : 'Service Worker 注册失败';
+        });
+    } catch (err) {
+      pwa.error = err && err.message ? String(err.message) : 'Service Worker 注册失败';
+    }
   }
 
   /* ---------------- Progress ---------------- */
@@ -8252,6 +9030,7 @@
 
     var html =
       renderCloudAccount() +
+      renderAdminUsersPanel() +
       '<div id="progress-goal">' + goalCardHTML() + '</div>' +
       '<div class="stats-grid">' +
       statCard('累计答题', stats.total, '题') +
@@ -8360,6 +9139,7 @@
       }
     }
     app.audioCtx = null;
+    resetReportState();
     applyTheme();
     renderChart();
     renderGoalCards();
@@ -8552,6 +9332,34 @@
       cloudAuth('register');
       return;
     }
+    if (event.target.closest('#cloud-captcha-question, #cloud-captcha-refresh')) {
+      ensureCaptcha(true);
+      return;
+    }
+    if (event.target.closest('#cloud-forgot-password')) {
+      var forgotHint = $('#cloud-forgot-hint');
+      if (forgotHint) {
+        forgotHint.hidden = !forgotHint.hidden;
+        var forgotButton = event.target.closest('#cloud-forgot-password');
+        if (forgotButton) forgotButton.setAttribute('aria-expanded', forgotHint.hidden ? 'false' : 'true');
+      }
+      return;
+    }
+    if (event.target.closest('#admin-users-refresh')) {
+      loadAdminUsers();
+      return;
+    }
+    var adminResetButton = event.target.closest('[data-admin-reset-password]');
+    if (adminResetButton) {
+      if (!adminResetButton.disabled) {
+        adminResetPassword(adminResetButton.dataset.adminResetPassword, adminResetButton.dataset.adminUsername || '');
+      }
+      return;
+    }
+    if (event.target.closest('#admin-copy-password')) {
+      copyTempPassword();
+      return;
+    }
     if (event.target.closest('#cloud-upload')) {
       cloudUpload();
       return;
@@ -8596,6 +9404,7 @@
     if (!target) return;
     if (target.id === 'cloud-server-url') app.cloudForm.serverUrl = target.value;
     else if (target.id === 'cloud-username') app.cloudForm.username = target.value;
+    else if (target.id === 'cloud-captcha-answer') app.cloudForm.captchaAnswer = target.value;
     else if (target.id === 'friend-search-input') app.social.searchQuery = target.value;
     else if (target.id === 'class-name-input') app.social.classNameInput = target.value;
     else if (target.id === 'class-invite-input') app.social.inviteCodeInput = target.value;
@@ -8632,6 +9441,27 @@
     } else if (event.target.id === 'class-join-form') {
       event.preventDefault();
       joinClass();
+    }
+  }
+
+  function onProgressFocusIn(event) {
+    var target = event.target;
+    if (!target || !target.id) return;
+    if (target.id === 'cloud-username' || target.id === 'cloud-password' || target.id === 'cloud-captcha-answer') {
+      if (!app.cloudCaptcha.id && !app.cloudCaptcha.loading) ensureCaptcha(false);
+    }
+  }
+
+  function onReportClick(event) {
+    if (!event.target || !event.target.closest) return;
+    if (event.target.closest('#report-refresh')) {
+      renderReport();
+      return;
+    }
+    var go = event.target.closest('[data-report-go]');
+    if (go) {
+      var view = go.dataset.reportGo;
+      if (view === 'practice' || view === 'course') switchView(view);
     }
   }
 
@@ -9116,6 +9946,9 @@
     $('#progress-content').addEventListener('input', onProgressInput);
     $('#progress-content').addEventListener('change', onProgressChange);
     $('#progress-content').addEventListener('submit', onProgressSubmit);
+    $('#progress-content').addEventListener('focusin', onProgressFocusIn);
+    var reportContent = $('#report-content');
+    if (reportContent) reportContent.addEventListener('click', onReportClick);
     document.addEventListener('keydown', onKeydown);
 
     setupSpeech();
@@ -9135,6 +9968,7 @@
       window.KanaTutor.init({ getContext: getTutorContext });
     }
     loadServerCourse();
+    registerServiceWorker();
     switchView('chart', true);
   }
 
@@ -9153,6 +9987,41 @@
         busy: !!cloud.busy,
         message: cloud.message ? { tone: cloud.message.tone, text: cloud.message.text } : null,
         autoMessage: cloud.autoMessage,
+        captcha: {
+          id: app.cloudCaptcha.id,
+          question: app.cloudCaptcha.question,
+          loading: !!app.cloudCaptcha.loading,
+          error: app.cloudCaptcha.error,
+          expiresAt: app.cloudCaptcha.expiresAt
+        },
+        adminUsers: {
+          open: !!app.adminUsers.open,
+          loading: !!app.adminUsers.loading,
+          loaded: !!app.adminUsers.loaded,
+          error: app.adminUsers.error,
+          items: app.adminUsers.items.slice(),
+          busy: app.adminUsers.busy,
+          message: app.adminUsers.message ? { tone: app.adminUsers.message.tone, text: app.adminUsers.message.text } : null,
+          resetResult: app.adminUsers.resetResult
+            ? {
+                username: app.adminUsers.resetResult.username,
+                temporaryPassword: app.adminUsers.resetResult.temporaryPassword
+              }
+            : null
+        },
+        report: {
+          loading: !!app.report.loading,
+          loaded: !!app.report.loaded,
+          error: app.report.error,
+          source: app.report.source,
+          hasCloud: !!app.report.cloud
+        },
+        pwa: {
+          supported: !!app.pwa.supported,
+          registered: !!app.pwa.registered,
+          error: app.pwa.error,
+          scope: app.pwa.scope
+        },
         leaderboardScope: app.leaderboardScope,
         leaderboardMode: app.leaderboardFilter,
         globalBoard: {
@@ -9221,6 +10090,23 @@
     getTutorContext: getTutorContext,
     getThemeMode: function () {
       return store.prefs.theme;
+    },
+    getPwaState: function () {
+      return {
+        supported: !!app.pwa.supported,
+        registered: !!app.pwa.registered,
+        error: app.pwa.error,
+        scope: app.pwa.scope
+      };
+    },
+    getReportState: function () {
+      return {
+        loading: !!app.report.loading,
+        loaded: !!app.report.loaded,
+        error: app.report.error,
+        source: app.report.source,
+        hasCloud: !!app.report.cloud
+      };
     },
     traceInfo: function () {
       var entries = traceEntries();

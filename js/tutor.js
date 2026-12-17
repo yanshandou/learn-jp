@@ -377,6 +377,31 @@
     return err;
   }
 
+  function cloudSessionToken() {
+    try {
+      var raw = window.localStorage.getItem('kanacho:cloud:v1');
+      if (!raw) return '';
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return '';
+      return typeof parsed.token === 'string' ? parsed.token : '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function isSameOriginChatProxy(endpoint) {
+    if (!endpoint) return false;
+    if (endpoint.charAt(0) === '/') {
+      return endpoint === '/api/chat' || endpoint.indexOf('/api/chat?') === 0;
+    }
+    try {
+      var url = new URL(endpoint, window.location.href);
+      return url.origin === window.location.origin && url.pathname === '/api/chat';
+    } catch (err) {
+      return false;
+    }
+  }
+
   function requestChat(messages, opts) {
     opts = opts || {};
     var settings = state.settings;
@@ -392,6 +417,10 @@
     };
     var headers = { 'Content-Type': 'application/json' };
     if (settings.apiKey) headers.Authorization = 'Bearer ' + settings.apiKey;
+    if (isSameOriginChatProxy(endpoint)) {
+      var token = cloudSessionToken();
+      if (token) headers['X-Kanacho-Token'] = token;
+    }
     var fetchOpts = {
       method: 'POST',
       headers: headers,

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""かな帖 v1.5.0 端到端测试（真实 FastAPI + MariaDB + Playwright）。
+"""かな帖 v1.6.0 端到端测试（真实 FastAPI + MariaDB + Playwright）。
 
 测试脚本会：
 1. 使用环境变量中的数据库配置（DB_HOST/DB_PORT/DB_USER/DB_PASSWORD）初始化并清空测试库；
    默认沿用 TEST_DB_NAME / kanacho_test，也可用 E2E_DB_NAME 指定独立测试库。
 2. 以子进程启动 backend/app.py（随机空闲端口、ADMIN_USERNAMES=e2eadmin、托管仓库静态站）。
-3. 通过真实浏览器完成：注册普通用户/管理员、权限校验、管理员在线课时 CRUD 与公开课时合并、
-   好友申请/同意/删除与好友榜、创建/加入/退出/解散班级与班级榜、学习数据导出/导入。
-4. 校验全程无 console error、无未捕获异常、无失败请求。
+3. 覆盖验证码一次性校验、弱密码拒绝、登录失败锁定、/api/chat 按用户/IP 限频。
+4. 通过真实浏览器完成：带验证码注册普通用户/管理员、权限校验、管理员在线课时 CRUD、
+   好友申请/同意/删除与好友榜、班级与班级榜、管理员用户列表与重置密码、学习报告
+   （云端统计与本地统计）、PWA 注册与缓存、学习数据导出/导入。
+5. 校验全程无 console error、无未捕获异常、无失败请求。
 
 运行：
     DB_HOST=127.0.0.1 DB_PORT=3306 DB_USER=kanacho DB_PASSWORD=... python3 tests/test_e2e_backend.py
@@ -22,8 +24,10 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,7 +51,7 @@ from backend.db import connect as db_connect
 from backend.db import init_database
 
 ARTIFACTS = Path(__file__).resolve().parent / "artifacts"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 STATIC_LESSON_ID = "001-a-row-greetings"
 ADMIN_USERNAME = "e2eadmin"
 ALICE = "alice_e2e"
@@ -108,15 +112,17 @@ def free_port():
     return port
 
 
-def http_json(url, method="GET", body=None, token=None, timeout=10):
+def http_json(url, method="GET", body=None, token=None, timeout=10, headers=None):
     data = None
-    headers = {"Accept": "application/json"}
+    req_headers = {"Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        headers["Content-Type"] = "application/json"
+        req_headers["Content-Type"] = "application/json"
     if token:
-        headers["Authorization"] = "Bearer " + token
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        req_headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8")
@@ -252,10 +258,46 @@ def wait_admin_state(page, expression, timeout=10000):
     )
 
 
+def solve_captcha(question):
+    match = re.match(r"^\s*(\d+)\s*([+-])\s*(\d+)\s*=\s*\?\s*$", question or "")
+    if not match:
+        return ""
+    a, op, b = int(match.group(1)), match.group(2), int(match.group(3))
+    return str(a + b if op == "+" else a - b)
+
+
+def captcha_fields(base_url):
+    status, payload = http_json(base_url + "/api/auth/captcha")
+    if status != 200 or not isinstance(payload, dict):
+        raise RuntimeError("获取验证码失败：status=%s payload=%r" % (status, payload))
+    return {
+        "captchaId": payload.get("captchaId", ""),
+        "captchaAnswer": solve_captcha(payload.get("question", "")),
+        "_question": payload.get("question", ""),
+    }
+
+
+def fill_page_captcha(page, previous_id=None, timeout=10000):
+    page.wait_for_function(
+        """(prev) => {
+          const c = window.KanaCloud.getState().captcha;
+          return !!c && !c.loading && !!c.id && !!c.question && c.id !== prev;
+        }""",
+        arg=previous_id,
+        timeout=timeout,
+    )
+    captcha = cloud_state(page)["captcha"]
+    answer = solve_captcha(captcha["question"])
+    T.check(bool(answer), "页面验证码题面可解析：" + captcha["question"])
+    page.fill("#cloud-captcha-answer", answer)
+    return captcha["id"], answer
+
+
 def register_user(page, username):
     go_view(page, "progress")
     page.fill("#cloud-username", username)
     page.fill("#cloud-password", PASSWORD)
+    fill_page_captcha(page)
     page.click("#cloud-register")
     wait_cloud_logged(page, username)
     wait_social_ready(page)
@@ -267,6 +309,23 @@ def reload_to_progress(page):
     wait_course_ready(page)
     go_view(page, "progress")
     wait_social_ready(page)
+
+
+class MockChatUpstreamHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        payload = {"choices": [{"message": {"role": "assistant", "content": "你好"}}]}
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, fmt, *args):
+        return
 
 
 def cloud_state(page):
@@ -496,6 +555,147 @@ def test_e2e(browser, base_url, settings):
     T.eq(status, 401, "未登录访问好友榜返回 401")
     T.eq(unauth["error"]["code"], "unauthorized", "未登录好友榜错误码为 unauthorized")
 
+    print("\n== 安全防刷：验证码、弱密码与登录锁定 ==")
+    reset_target = "e2e_reset_target"
+    reset_target_password = "TargetPass123"
+    lock_username = "e2e_lock"
+    lock_password = "LockPass123"
+
+    status, captcha = http_json(base_url + "/api/auth/captcha")
+    T.eq(status, 200, "获取算术验证码返回 200")
+    T.check(
+        isinstance(captcha, dict)
+        and bool(captcha.get("captchaId"))
+        and bool(re.match(r"^\d+ [+-] \d+ = \?$", captcha.get("question") or "")),
+        "验证码响应包含 ID 与算术题面",
+    )
+    T.eq(captcha.get("expiresIn"), 300, "验证码默认有效期 300 秒")
+
+    status, body = http_json(
+        base_url + "/api/auth/register",
+        method="POST",
+        body={"username": reset_target, "password": reset_target_password},
+    )
+    T.eq(status, 400, "缺少验证码注册返回 400")
+    T.eq(body["error"]["code"], "captcha_invalid", "缺少验证码错误码为 captcha_invalid")
+
+    fields = captcha_fields(base_url)
+    wrong_answer = "999" if fields["captchaAnswer"] != "999" else "998"
+    status, body = http_json(
+        base_url + "/api/auth/register",
+        method="POST",
+        body={
+            "username": reset_target,
+            "password": reset_target_password,
+            "captchaId": fields["captchaId"],
+            "captchaAnswer": wrong_answer,
+        },
+    )
+    T.eq(status, 400, "验证码答案错误注册返回 400")
+    T.eq(body["error"]["code"], "captcha_invalid", "错误验证码错误码为 captcha_invalid")
+    T.check("验证码" in body["error"]["message"], "错误验证码返回中文提示")
+
+    status, body = http_json(
+        base_url + "/api/auth/register",
+        method="POST",
+        body={
+            "username": reset_target,
+            "password": reset_target_password,
+            "captchaId": fields["captchaId"],
+            "captchaAnswer": fields["captchaAnswer"],
+        },
+    )
+    T.eq(status, 400, "验证码使用一次后立即失效")
+    T.eq(body["error"]["code"], "captcha_invalid", "复用验证码错误码为 captcha_invalid")
+
+    status, body = http_json(
+        base_url + "/api/auth/register",
+        method="POST",
+        body={"username": "e2e_weak", "password": "aaaaaa"},
+    )
+    T.eq(status, 400, "重复字符弱密码注册返回 400")
+    T.eq(body["error"]["code"], "invalid_input", "弱密码错误码为 invalid_input")
+    T.check("重复字符" in body["error"]["message"], "重复字符弱密码返回中文提示")
+
+    status, body = http_json(
+        base_url + "/api/auth/register",
+        method="POST",
+        body={"username": "e2e_weak", "password": "123456"},
+    )
+    T.eq(status, 400, "常见弱密码注册返回 400")
+    T.eq(body["error"]["code"], "invalid_input", "常见弱密码错误码为 invalid_input")
+    T.check("常见弱密码" in body["error"]["message"], "常见弱密码返回中文提示")
+
+    fields = captcha_fields(base_url)
+    status, target_payload = http_json(
+        base_url + "/api/auth/register",
+        method="POST",
+        body={
+            "username": reset_target,
+            "password": reset_target_password,
+            "captchaId": fields["captchaId"],
+            "captchaAnswer": fields["captchaAnswer"],
+        },
+    )
+    T.eq(status, 201, "验证码正确且密码符合要求注册成功")
+    T.check(bool(target_payload.get("token")), "注册响应返回登录令牌")
+    target_token = target_payload["token"]
+
+    fields = captcha_fields(base_url)
+    status, lock_payload = http_json(
+        base_url + "/api/auth/register",
+        method="POST",
+        body={
+            "username": lock_username,
+            "password": lock_password,
+            "captchaId": fields["captchaId"],
+            "captchaAnswer": fields["captchaAnswer"],
+        },
+    )
+    T.eq(status, 201, "注册登录锁定测试用户成功")
+    T.check(bool(lock_payload.get("token")), "锁定测试用户获得登录令牌")
+
+    status, body = http_json(
+        base_url + "/api/scores",
+        method="POST",
+        body={"mode": "kana2romaji", "timeMs": 30000, "accuracy": 90, "detail": "E2E 待重置用户成绩"},
+        token=target_token,
+    )
+    T.eq(status, 201, "待重置用户提交成绩成功")
+
+    for attempt in range(5):
+        fields = captcha_fields(base_url)
+        status, body = http_json(
+            base_url + "/api/auth/login",
+            method="POST",
+            body={
+                "username": lock_username,
+                "password": "WrongPass123",
+                "captchaId": fields["captchaId"],
+                "captchaAnswer": fields["captchaAnswer"],
+            },
+        )
+        T.eq(status, 401, "错误密码第 %d 次登录返回 401" % (attempt + 1))
+        T.eq(body["error"]["code"], "invalid_credentials", "错误密码第 %d 次错误码正确" % (attempt + 1))
+
+    fields = captcha_fields(base_url)
+    status, body = http_json(
+        base_url + "/api/auth/login",
+        method="POST",
+        body={
+            "username": lock_username,
+            "password": lock_password,
+            "captchaId": fields["captchaId"],
+            "captchaAnswer": fields["captchaAnswer"],
+        },
+    )
+    T.eq(status, 429, "连续 5 次失败后正确密码仍被锁定返回 429")
+    T.eq(body["error"]["code"], "too_many_attempts", "登录失败锁定错误码为 too_many_attempts")
+    T.check(
+        "登录失败次数过多" in body["error"]["message"] and "稍后" in body["error"]["message"],
+        "登录失败锁定返回中文提示",
+    )
+
     context_a, page_a, monitor_a = open_page(browser, base_url, "普通用户 alice")
     context_b, page_b, monitor_b = open_page(browser, base_url, "普通用户 bob")
     context_c, page_c, monitor_c = open_page(browser, base_url, "管理员 e2eadmin")
@@ -523,6 +723,77 @@ def test_e2e(browser, base_url, settings):
         T.eq(me_a["user"]["username"], ALICE, "普通用户 /api/auth/me 返回用户名")
         status, me_c = http_json(base_url + "/api/auth/me", token=token_c)
         T.eq(me_c["user"]["isAdmin"], True, "管理员 /api/auth/me 返回 isAdmin=true")
+
+        print("\n== AI 代理按用户 / IP 限频 ==")
+        upstream_port = free_port()
+        upstream = ThreadingHTTPServer(("127.0.0.1", upstream_port), MockChatUpstreamHandler)
+        upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        upstream_thread.start()
+        try:
+            chat_url = base_url + "/api/chat?base=" + urllib.parse.quote(
+                "http://127.0.0.1:%d/v1" % upstream_port, safe=""
+            )
+            chat_body = {"model": "mock-model", "messages": [{"role": "user", "content": "你好"}]}
+            for attempt in range(2):
+                status, body = http_json(chat_url, method="POST", body=chat_body)
+                T.eq(status, 200, "匿名第 %d 次 AI 请求返回 200" % (attempt + 1))
+                T.eq(
+                    body["choices"][0]["message"]["content"], "你好", "AI 代理透传上游响应内容"
+                )
+            status, body = http_json(chat_url, method="POST", body=chat_body)
+            T.eq(status, 429, "匿名第 3 次 AI 请求触发限频返回 429")
+            T.eq(body["error"]["code"], "rate_limited", "AI 限频错误码为 rate_limited")
+            T.check(
+                "AI 请求过于频繁" in body["error"]["message"]
+                and "稍后" in body["error"]["message"],
+                "AI 限频返回中文提示",
+            )
+
+            for attempt in range(2):
+                status, body = http_json(
+                    chat_url,
+                    method="POST",
+                    body=chat_body,
+                    headers={"X-Kanacho-Token": token_a},
+                )
+                T.eq(status, 200, "登录用户 alice 第 %d 次 AI 请求返回 200" % (attempt + 1))
+            status, body = http_json(
+                chat_url,
+                method="POST",
+                body=chat_body,
+                headers={"X-Kanacho-Token": token_a},
+            )
+            T.eq(status, 429, "登录用户 alice 第 3 次 AI 请求按用户限频返回 429")
+            T.eq(body["error"]["code"], "rate_limited", "用户级 AI 限频错误码为 rate_limited")
+
+            status, body = http_json(
+                chat_url,
+                method="POST",
+                body=chat_body,
+                headers={"X-Kanacho-Token": token_b},
+            )
+            T.eq(status, 200, "其他用户 bob 使用独立限频桶仍可请求")
+
+            status, body = http_json(
+                chat_url,
+                method="POST",
+                body=chat_body,
+                headers={"X-Kanacho-Token": "invalid-token-value"},
+            )
+            T.eq(status, 429, "无效令牌降级按 IP 限频且 IP 桶已满返回 429")
+            T.eq(body["error"]["code"], "rate_limited", "无效令牌 AI 请求错误码为 rate_limited")
+
+            status, body = http_json(
+                chat_url,
+                method="POST",
+                body=chat_body,
+                headers={"X-Forwarded-For": "203.0.113.9"},
+            )
+            T.eq(status, 200, "不同 X-Forwarded-For 匿名 IP 使用独立限频桶")
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            upstream_thread.join(timeout=3)
 
         go_view(page_a, "course")
         page_a.wait_for_selector("#course-app .course-hero")
@@ -613,7 +884,11 @@ def test_e2e(browser, base_url, settings):
         status, global_board = http_json(base_url + "/api/leaderboard?mode=all")
         T.eq(status, 200, "全站榜接口可匿名访问")
         T.eq(global_board["scope"], "global", "全站榜默认 scope=global")
-        T.eq([item["username"] for item in global_board["items"]], [ADMIN_USERNAME, BOB, ALICE], "全站榜包含所有用户最好成绩")
+        T.eq(
+            [item["username"] for item in global_board["items"]],
+            [ADMIN_USERNAME, reset_target, BOB, ALICE],
+            "全站榜包含所有用户最好成绩",
+        )
 
         cancel_messages = []
 
@@ -800,6 +1075,335 @@ def test_e2e(browser, base_url, settings):
         except OSError:
             pass
 
+        print("\n== 管理员用户列表与重置密码 ==")
+        wait_course_ready(page_c)
+        go_view(page_c, "progress")
+        wait_social_ready(page_c)
+        T.eq(page_c.locator("#admin-users-panel").count(), 1, "管理员在学习记录页看到用户管理面板")
+        T.check(
+            not has_request(monitor_c, "/api/admin/users"),
+            "管理员面板不自动请求用户列表",
+        )
+        page_c.click("#admin-users-refresh")
+        page_c.wait_for_function(
+            "() => { const s = window.KanaCloud.getState().adminUsers; return s.loaded && !s.loading && s.items.some((item) => item.username === 'e2e_reset_target'); }",
+            timeout=10000,
+        )
+        T.check(has_request(monitor_c, "/api/admin/users"), "点击加载后请求管理员用户列表接口")
+        admin_users = cloud_state(page_c)["adminUsers"]
+        T.eq(len(admin_users["items"]), 5, "管理员用户列表显示 5 个注册用户")
+        target_item = next(
+            (item for item in admin_users["items"] if item["username"] == reset_target), None
+        )
+        T.check(bool(target_item), "用户列表包含待重置目标用户")
+        target_id = target_item["id"] if target_item else 0
+        target_row = page_c.locator('.admin-user-item[data-admin-user-id="%d"]' % target_id)
+        T.check(
+            reset_target in target_row.inner_text() and "练习 1 次" in target_row.inner_text(),
+            "目标用户行显示用户名与练习次数",
+        )
+        T.eq(
+            target_row.locator("[data-admin-reset-password]").is_enabled(),
+            True,
+            "目标用户重置密码按钮可用",
+        )
+        self_reset = page_c.locator(
+            '[data-admin-reset-password][data-admin-username="%s"]' % ADMIN_USERNAME
+        )
+        T.eq(self_reset.count(), 1, "用户列表包含当前管理员账号")
+        T.eq(self_reset.is_disabled(), True, "当前管理员重置密码按钮禁用")
+        self_row = page_c.locator(".admin-user-item", has_text=ADMIN_USERNAME).first
+        T.check("当前账号" in self_row.inner_text(), "管理员行标记当前账号")
+
+        admin_dialogs = []
+
+        def dismiss_admin_reset(dialog):
+            admin_dialogs.append(dialog.message)
+            dialog.dismiss()
+
+        page_c.once("dialog", dismiss_admin_reset)
+        page_c.click(
+            '[data-admin-reset-password][data-admin-username="%s"]' % reset_target
+        )
+        page_c.wait_for_timeout(150)
+        T.eq(len(admin_dialogs), 1, "重置密码弹出确认框")
+        T.check(
+            reset_target in admin_dialogs[0] and "登录会话" in admin_dialogs[0],
+            "重置确认框说明目标用户与会话失效",
+        )
+        T.check(
+            not has_request(monitor_c, "/api/admin/users/%d/reset-password" % target_id),
+            "取消重置不发送重置密码请求",
+        )
+        T.eq(cloud_state(page_c)["adminUsers"]["resetResult"], None, "取消重置不显示临时密码")
+
+        page_c.once("dialog", lambda dialog: dialog.accept())
+        page_c.click(
+            '[data-admin-reset-password][data-admin-username="%s"]' % reset_target
+        )
+        page_c.wait_for_function(
+            "() => !!window.KanaCloud.getState().adminUsers.resetResult", timeout=10000
+        )
+        page_c.wait_for_selector("#admin-temp-password")
+        temp_password = page_c.locator("#admin-temp-password").inner_text().strip()
+        T.check(
+            bool(re.match(r"^Kana-[A-Za-z0-9]{10}$", temp_password)),
+            "页面显示 Kana- 前缀的 10 位临时密码",
+        )
+        T.eq(
+            temp_password,
+            cloud_state(page_c)["adminUsers"]["resetResult"]["temporaryPassword"],
+            "临时密码与管理员状态一致",
+        )
+        T.check(
+            has_request(monitor_c, "/api/admin/users/%d/reset-password" % target_id),
+            "确认后请求重置密码接口",
+        )
+        T.check(
+            "已重置「%s」的密码" % reset_target
+            in page_c.locator("#admin-reset-result").inner_text(),
+            "重置结果标明目标用户",
+        )
+        T.check(
+            "已重置该用户密码" in page_c.locator("#admin-users-message").inner_text()
+            and "及时修改" in page_c.locator("#admin-users-message").inner_text(),
+            "重置成功提示来自服务端中文信息",
+        )
+
+        status, body = http_json(base_url + "/api/auth/me", token=target_token)
+        T.eq(status, 401, "重置后目标用户旧会话令牌失效")
+        T.eq(body["error"]["code"], "unauthorized", "旧会话失效错误码为 unauthorized")
+        fields = captcha_fields(base_url)
+        status, body = http_json(
+            base_url + "/api/auth/login",
+            method="POST",
+            body={
+                "username": reset_target,
+                "password": reset_target_password,
+                "captchaId": fields["captchaId"],
+                "captchaAnswer": fields["captchaAnswer"],
+            },
+        )
+        T.eq(status, 401, "重置后旧密码登录返回 401")
+        T.eq(body["error"]["code"], "invalid_credentials", "旧密码登录错误码为 invalid_credentials")
+
+        context_t, page_t, monitor_t = open_page(browser, base_url, "临时密码登录")
+        try:
+            go_view(page_t, "progress")
+            page_t.fill("#cloud-username", reset_target)
+            page_t.fill("#cloud-password", temp_password)
+            fill_page_captcha(page_t)
+            page_t.click("#cloud-login")
+            wait_cloud_logged(page_t, reset_target)
+            wait_social_ready(page_t)
+            login_message = (cloud_state(page_t)["message"] or {}).get("text", "")
+            T.check("登录成功：" + reset_target in login_message, "目标用户可用临时密码登录")
+            monitor_t.assert_clean()
+        finally:
+            context_t.close()
+
+        print("\n== 学习报告（云端与本地） ==")
+        status, body = http_json(
+            base_url + "/api/scores",
+            method="POST",
+            body={"mode": "flash", "timeMs": 20000, "accuracy": 80, "detail": "E2E alice 闪卡"},
+            token=token_a,
+        )
+        T.eq(status, 201, "alice 提交第二条云端成绩成功")
+        go_view(page_a, "report")
+        page_a.wait_for_function(
+            "() => { const s = window.KanaCloud.getState().report; return s.loaded && !s.loading && s.source === 'cloud' && !s.error; }",
+            timeout=10000,
+        )
+        T.check(
+            has_request(monitor_a, "/api/reports/summary"),
+            "登录后学习报告请求 /api/reports/summary",
+        )
+        T.eq(
+            page_a.locator("#report-source").get_attribute("data-source"),
+            "cloud",
+            "登录后报告标记为云端统计",
+        )
+        source_text = page_a.locator("#report-source").inner_text()
+        T.check(
+            "已结合云端练习记录" in source_text and "2 条" in source_text,
+            "报告显示云端来源与记录条数",
+        )
+        T.eq(
+            page_a.locator("[data-report-sessions]").inner_text().strip(),
+            "2",
+            "报告显示云端练习轮次",
+        )
+        T.eq(
+            page_a.locator("[data-report-accuracy]").inner_text().strip(),
+            "88%",
+            "报告显示云端平均正确率",
+        )
+        T.eq(
+            page_a.locator("[data-report-total-time]").inner_text().strip(),
+            "1 分 2 秒",
+            "报告显示累计总用时",
+        )
+        T.eq(
+            page_a.locator("[data-report-week-time]").inner_text().strip(),
+            "1 分 2 秒",
+            "报告显示近 7 天总用时",
+        )
+        T.eq(
+            page_a.locator("[data-report-week-days]").inner_text().strip(),
+            "1",
+            "报告显示近 7 天学习天数",
+        )
+        T.eq(page_a.locator(".report-day-col").count(), 7, "正确率趋势展示近 7 天")
+        today_col = page_a.locator(".report-day-col").last
+        T.eq(
+            today_col.get_attribute("data-report-day-sessions"),
+            "2",
+            "今日趋势列显示 2 轮练习",
+        )
+        T.check(
+            "is-active" in (today_col.get_attribute("class") or "")
+            and "is-cloud" in (today_col.get_attribute("class") or ""),
+            "今日趋势列标记活跃与云端来源",
+        )
+        mode_rows = page_a.locator(".report-mode-row")
+        T.eq(mode_rows.count(), 2, "按模式展示两种练习模式")
+        modes = sorted(
+            mode_rows.evaluate_all("(els) => els.map((el) => el.dataset.reportMode)")
+        )
+        T.eq(modes, ["flash", "kana2romaji"], "报告模式包含 kana2romaji 与 flash")
+        T.eq(page_a.locator("#report-mastery-panel").count(), 1, "报告显示掌握进度面板")
+        T.check(
+            "掌握进度" in page_a.locator("#report-mastery-panel").inner_text(),
+            "掌握进度面板包含标题与说明",
+        )
+        T.check(
+            "width:" in (page_a.locator("#report-mastery-fill").get_attribute("style") or ""),
+            "掌握进度条设置宽度",
+        )
+
+        context_r, page_r, monitor_r = open_page(browser, base_url, "匿名学习报告")
+        try:
+            go_view(page_r, "report")
+            page_r.wait_for_function(
+                "() => { const s = window.KanaApp.getReportState(); return s.loaded && !s.loading && s.source === 'local'; }",
+                timeout=10000,
+            )
+            T.eq(
+                page_r.locator("#report-source").get_attribute("data-source"),
+                "local",
+                "未登录报告标记为本地统计",
+            )
+            T.check(
+                "本地统计" in page_r.locator("#report-source").inner_text(),
+                "未登录显示本地统计说明",
+            )
+            T.check(
+                not has_request(monitor_r, "/api/reports/summary"),
+                "未登录报告不请求云端报告接口",
+            )
+            monitor_r.assert_clean()
+        finally:
+            context_r.close()
+
+        print("\n== PWA 注册与静态缓存 ==")
+        page_a.wait_for_function(
+            "() => { const p = window.KanaApp.getPwaState(); return p.supported && p.registered && !p.error; }",
+            timeout=10000,
+        )
+        pwa_info = page_a.evaluate(
+            """async () => {
+              const reg = await navigator.serviceWorker.ready;
+              const cacheNames = await caches.keys();
+              let cachedPaths = [];
+              if (cacheNames.includes('kanacho-static-v1.6.0')) {
+                const cache = await caches.open('kanacho-static-v1.6.0');
+                const requests = await cache.keys();
+                cachedPaths = requests.map((req) => new URL(req.url).pathname);
+              }
+              return {
+                state: window.KanaApp.getPwaState(),
+                scope: reg.scope,
+                active: reg.active ? reg.active.scriptURL : '',
+                cacheNames,
+                cachedPaths
+              };
+            }"""
+        )
+        T.eq(pwa_info["state"]["supported"], True, "PWA 在 127.0.0.1 安全上下文受支持")
+        T.eq(pwa_info["state"]["registered"], True, "Service Worker 注册成功")
+        T.eq(pwa_info["state"]["error"], "", "Service Worker 注册无错误")
+        T.eq(pwa_info["scope"], base_url + "/", "Service Worker 作用域覆盖站点根路径")
+        T.check(pwa_info["active"].endswith("/sw.js"), "Service Worker 激活脚本为 /sw.js")
+        T.check(
+            "kanacho-static-v1.6.0" in pwa_info["cacheNames"],
+            "静态缓存名称包含当前版本 v1.6.0",
+        )
+        cached_paths = pwa_info["cachedPaths"]
+        for asset in (
+            "/",
+            "/index.html",
+            "/css/style.css",
+            "/js/data.js",
+            "/js/content.js",
+            "/js/score.js",
+            "/js/live.js",
+            "/js/tutor.js",
+            "/js/app.js",
+            "/favicon.svg",
+            "/manifest.webmanifest",
+            "/icons/icon-192.png",
+            "/icons/icon-512.png",
+            "/icons/icon-maskable-512.png",
+            "/icons/apple-touch-icon.png",
+        ):
+            T.check(asset in cached_paths, "Service Worker 缓存核心资源 %s" % asset)
+        T.check(
+            all(not path.startswith("/api/") for path in cached_paths),
+            "Service Worker 不缓存 /api/ 请求",
+        )
+
+        status, manifest = http_json(base_url + "/manifest.webmanifest")
+        T.eq(status, 200, "GET /manifest.webmanifest 返回 200")
+        T.check(
+            isinstance(manifest, dict) and "かな帖" in (manifest.get("name") or ""),
+            "manifest 名称包含站点名",
+        )
+        T.eq(manifest.get("display"), "standalone", "manifest display 为 standalone")
+        manifest_icons = manifest.get("icons") or []
+        T.eq(len(manifest_icons), 3, "manifest 声明 3 个本地图标")
+        manifest_text = json.dumps(manifest, ensure_ascii=False)
+        T.check(
+            "http://" not in manifest_text and "https://" not in manifest_text,
+            "manifest 不含外链",
+        )
+        for icon in manifest_icons:
+            icon_src = icon.get("src") or ""
+            T.check(
+                bool(icon_src) and "://" not in icon_src,
+                "manifest 图标 %s 使用本地相对路径" % icon_src,
+            )
+            with urllib.request.urlopen(base_url + "/" + icon_src, timeout=10) as response:
+                icon_status = response.status
+                icon_bytes = response.read()
+            T.eq(icon_status, 200, "manifest 图标 %s 可访问" % icon_src)
+            T.eq(icon_bytes[:8], b"\x89PNG\r\n\x1a\n", "manifest 图标 %s 为 PNG" % icon_src)
+
+        with urllib.request.urlopen(base_url + "/sw.js", timeout=10) as response:
+            sw_status = response.status
+            sw_cache = response.headers.get("Cache-Control")
+            sw_allowed = response.headers.get("Service-Worker-Allowed")
+            sw_type = response.headers.get("Content-Type") or ""
+            sw_text = response.read().decode("utf-8")
+        T.eq(sw_status, 200, "GET /sw.js 返回 200")
+        T.eq(sw_cache, "no-cache", "sw.js 响应禁用缓存")
+        T.eq(sw_allowed, "/", "sw.js 响应允许根路径作用域")
+        T.check("javascript" in sw_type.lower(), "sw.js 返回 JavaScript 内容类型")
+        T.check(
+            "http://" not in sw_text and "https://" not in sw_text,
+            "sw.js 不含外链",
+        )
+
         monitor_a.assert_clean()
         monitor_b.assert_clean()
         monitor_c.assert_clean()
@@ -835,6 +1439,10 @@ def main():
             "APP_PORT": str(port),
             "STATIC_DIR": str(ROOT),
             "ADMIN_USERNAMES": ADMIN_USERNAME,
+            "REGISTER_RATE_LIMIT": "1000",
+            "LOGIN_RATE_LIMIT": "1000",
+            "CHAT_RATE_LIMIT": "2",
+            "CHAT_RATE_WINDOW": "60",
             "CORS_ORIGINS": "*",
             "PYTHONUNBUFFERED": "1",
         }

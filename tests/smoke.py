@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import json
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -6758,6 +6759,25 @@ def test_file_protocol(browser):
             off_course and off_course["topic"] == "course-current" and "本课讲解要点" in off_course["answer"],
             "file:// 下助教读取课程上下文",
         )
+        pwa_file = page.evaluate("() => window.KanaCloud.getState().pwa")
+        T.eq(pwa_file["supported"], False, "file:// 下不启用 Service Worker")
+        T.eq(pwa_file["registered"], False, "file:// 下不注册 Service Worker")
+        T.eq(pwa_file["error"], "", "file:// 下 Service Worker 跳过注册不报错")
+        T.eq(
+            page.evaluate(
+                """async () => {
+                  if (!('serviceWorker' in navigator)) return 0;
+                  try {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    return regs.length;
+                  } catch (err) {
+                    return 0;
+                  }
+                }"""
+            ),
+            0,
+            "file:// 下没有 Service Worker 注册记录",
+        )
         T.eq(errors, [], "file:// 下无 console error")
         T.eq(page_errors, [], "file:// 下无页面异常")
         T.eq(failed, [], "file:// 下无失败资源请求")
@@ -6797,6 +6817,21 @@ def test_offline_assets(browser):
         ]:
             T.eq(statuses.get(asset), 200, "本地资源 %s 返回 200" % asset)
 
+        for asset in [
+            "manifest.webmanifest",
+            "sw.js",
+            "icons/icon-192.png",
+            "icons/icon-512.png",
+            "icons/icon-maskable-512.png",
+            "icons/apple-touch-icon.png",
+        ]:
+            with urllib.request.urlopen("http://127.0.0.1:8765/" + asset, timeout=5) as res:
+                body = res.read()
+                T.eq(res.status, 200, "PWA 资源 %s 返回 200" % asset)
+                T.check(len(body) > 0, "PWA 资源 %s 非空" % asset)
+            if asset.endswith(".png"):
+                T.eq(body[:8], b"\x89PNG\r\n\x1a\n", "图标 %s 为有效 PNG" % asset)
+
         for path in [
             ROOT / "index.html",
             ROOT / "css" / "style.css",
@@ -6806,6 +6841,8 @@ def test_offline_assets(browser):
             ROOT / "js" / "live.js",
             ROOT / "js" / "tutor.js",
             ROOT / "js" / "app.js",
+            ROOT / "manifest.webmanifest",
+            ROOT / "sw.js",
         ]:
             text = path.read_text(encoding="utf-8")
             T.check(
@@ -6836,6 +6873,30 @@ def cloud_has_cjk(text):
 
 def cloud_state(page):
     return page.evaluate("() => window.KanaCloud.getState()")
+
+
+def solve_captcha_question(question):
+    m = re.match(r"^\s*(\d+)\s*([+-])\s*(\d+)\s*=\s*\?\s*$", question or "")
+    if not m:
+        return ""
+    a, op, b = int(m.group(1)), m.group(2), int(m.group(3))
+    return str(a + b if op == "+" else a - b)
+
+
+def fill_cloud_captcha(page, previous_id=None, timeout=5000):
+    page.wait_for_function(
+        """(prev) => {
+          const c = window.KanaCloud.getState().captcha;
+          return !!c && !c.loading && !!c.id && !!c.question && c.id !== prev;
+        }""",
+        arg=previous_id,
+        timeout=timeout,
+    )
+    captcha = cloud_state(page)["captcha"]
+    answer = solve_captcha_question(captcha["question"])
+    T.check(bool(answer), "验证码题面可解析：" + captcha["question"])
+    page.fill("#cloud-captcha-answer", answer)
+    return captcha["id"], answer
 
 
 def wait_cloud_message(page, substring):
@@ -7092,6 +7153,10 @@ def cloud_make_handler(mock):
     mock.setdefault("class_seq", 0)
     mock.setdefault("lesson_seq", 0)
     mock.setdefault("admins", [])
+    mock.setdefault("captchas", {})
+    mock.setdefault("captcha_seq", 0)
+    mock.setdefault("reports", {})
+    mock.setdefault("resets", [])
 
     def uid(username):
         ids = mock["user_ids"]
@@ -7417,7 +7482,60 @@ def cloud_make_handler(mock):
                 cors,
             )
 
+        def verify_captcha(payload):
+            cid = payload.get("captchaId") if isinstance(payload, dict) else ""
+            answer = payload.get("captchaAnswer") if isinstance(payload, dict) else ""
+            item = mock["captchas"].pop(cid, None) if isinstance(cid, str) and cid else None
+            if not item or str(item.get("answer")) != str(answer).strip():
+                return False
+            return True
+
+        if path == "/api/auth/captcha" and method == "GET":
+            if fail == "captcha_500":
+                send(route, 500, {"error": {"message": "验证码服务暂时不可用。", "code": "internal_error"}}, cors)
+                return
+            mock["captcha_seq"] += 1
+            cid = "cap-%d" % mock["captcha_seq"]
+            questions = [
+                ("3 + 4 = ?", "7"),
+                ("9 - 2 = ?", "7"),
+                ("5 + 6 = ?", "11"),
+                ("8 - 3 = ?", "5"),
+            ]
+            question, answer = questions[(mock["captcha_seq"] - 1) % len(questions)]
+            mock["captchas"][cid] = {"question": question, "answer": answer}
+            send(
+                route,
+                200,
+                {
+                    "captchaId": cid,
+                    "question": question,
+                    "expiresIn": 300,
+                    "expiresAt": "2026-12-17T00:05:00Z",
+                },
+                cors,
+            )
+            return
+
         if path == "/api/auth/register" and method == "POST":
+            if fail == "register_429":
+                route.fulfill(
+                    status=429,
+                    headers={
+                        **cors,
+                        "Content-Type": "application/json; charset=utf-8",
+                        "Cache-Control": "no-store",
+                        "Retry-After": "12",
+                    },
+                    body=json.dumps(
+                        {"error": {"message": "注册过于频繁，请稍后再试（12 秒）。", "code": "rate_limited"}},
+                        ensure_ascii=False,
+                    ),
+                )
+                return
+            if not verify_captcha(body):
+                send(route, 400, {"error": {"message": "验证码不正确，请刷新后重试。", "code": "captcha_invalid"}}, cors)
+                return
             if fail == "register_conflict":
                 send(route, 409, {"error": {"message": "该用户名已被注册，请换一个。", "code": "username_taken"}}, cors)
                 return
@@ -7450,6 +7568,24 @@ def cloud_make_handler(mock):
             return
 
         if path == "/api/auth/login" and method == "POST":
+            if fail == "login_429":
+                route.fulfill(
+                    status=429,
+                    headers={
+                        **cors,
+                        "Content-Type": "application/json; charset=utf-8",
+                        "Cache-Control": "no-store",
+                        "Retry-After": "12",
+                    },
+                    body=json.dumps(
+                        {"error": {"message": "登录尝试过于频繁，请稍后再试（12 秒）。", "code": "rate_limited"}},
+                        ensure_ascii=False,
+                    ),
+                )
+                return
+            if not verify_captcha(body):
+                send(route, 400, {"error": {"message": "验证码不正确，请刷新后重试。", "code": "captcha_invalid"}}, cors)
+                return
             if fail == "login_401":
                 send(route, 401, {"error": {"message": "用户名或密码错误。", "code": "invalid_credentials"}}, cors)
                 return
@@ -7512,6 +7648,92 @@ def cloud_make_handler(mock):
                 if other_user == user and other_token != token:
                     mock["tokens"].pop(other_token, None)
             send(route, 200, {"ok": True, "message": "密码已修改，其他设备已退出登录。"}, cors)
+            return
+
+        if path == "/api/admin/users" and method == "GET":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            if not is_admin(user):
+                send(route, 403, {"error": {"message": "需要管理员权限。", "code": "admin_required"}}, cors)
+                return
+            rows = []
+            for name in mock["users"]:
+                rows.append(
+                    {
+                        "id": uid(name),
+                        "username": name,
+                        "createdAt": "2026-12-16T08:00:00Z",
+                        "isAdmin": is_admin(name),
+                        "practiceCount": len([s for s in mock["scores"] if s.get("username") == name]),
+                        "lastPracticeAt": "2026-12-16T10:00:00Z"
+                        if any(s.get("username") == name for s in mock["scores"])
+                        else None,
+                    }
+                )
+            rows.sort(key=lambda row: row["id"])
+            send(route, 200, {"count": len(rows), "users": rows}, cors)
+            return
+
+        reset_match = re.match(r"^/api/admin/users/(\d+)/reset-password$", path)
+        if reset_match and method == "POST":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            if not is_admin(user):
+                send(route, 403, {"error": {"message": "需要管理员权限。", "code": "admin_required"}}, cors)
+                return
+            target_id = int(reset_match.group(1))
+            target = uname(target_id)
+            if not target or target not in mock["users"]:
+                send(route, 404, {"error": {"message": "用户不存在。", "code": "user_not_found"}}, cors)
+                return
+            if target == user:
+                send(route, 400, {"error": {"message": "不能在后台重置自己的密码，请使用修改密码功能。", "code": "cannot_reset_self"}}, cors)
+                return
+            mock["reset_seq"] = mock.get("reset_seq", 0) + 1
+            temp_password = "Kana-Test%04d" % mock["reset_seq"]
+            mock["users"][target] = temp_password
+            for other_token, other_user in list(mock["tokens"].items()):
+                if other_user == target:
+                    mock["tokens"].pop(other_token, None)
+            mock["resets"].append({"userId": target_id, "username": target, "temporaryPassword": temp_password})
+            send(
+                route,
+                200,
+                {
+                    "ok": True,
+                    "temporaryPassword": temp_password,
+                    "user": {
+                        "id": target_id,
+                        "username": target,
+                        "createdAt": "2026-12-16T08:00:00Z",
+                        "isAdmin": is_admin(target),
+                    },
+                    "message": "已重置该用户密码，请将临时密码告知用户并提醒登录后及时修改。",
+                },
+                cors,
+            )
+            return
+
+        if path == "/api/reports/summary" and method == "GET":
+            if fail == "unauthorized" or not user:
+                unauthorized()
+                return
+            if fail == "report_500":
+                send(route, 500, {"error": {"message": "学习报告暂时不可用，请稍后重试。", "code": "internal_error"}}, cors)
+                return
+            report = mock["reports"].get(user)
+            if report is None:
+                report = {
+                    "ok": True,
+                    "generatedAt": "2026-12-17T10:00:00Z",
+                    "totals": {"sessions": 0, "timeMs": 0, "accuracy": 0, "bestAccuracy": 0},
+                    "week": {"days": 7, "activeDays": 0, "sessions": 0, "timeMs": 0, "accuracy": 0},
+                    "byMode": [],
+                    "days": [],
+                }
+            send(route, 200, report, cors)
             return
 
         if path == "/api/account" and method == "DELETE":
@@ -8164,6 +8386,7 @@ def test_cloud_account(browser):
         wait_cloud_message(page, "请输入用户名和密码")
         page.fill("#cloud-username", "云端用户")
         page.fill("#cloud-password", "secret123")
+        first_captcha_id, _ = fill_cloud_captcha(page)
         mock["fail"] = "register_conflict"
         page.click("#cloud-register")
         wait_cloud_message(page, "该用户名已被注册")
@@ -8171,14 +8394,22 @@ def test_cloud_account(browser):
         T.eq(cloud_state(page)["busy"], False, "注册失败后忙碌状态复位")
         T.eq(page.locator("#cloud-register").is_disabled(), False, "注册失败后按钮恢复可用")
         T.check("is-error" in page.locator("#cloud-message").get_attribute("class"), "注册失败提示为错误样式")
+        T.eq(page.locator("#cloud-captcha-answer").input_value(), "", "注册失败后清空验证码答案")
         mock["fail"] = None
+        fill_cloud_captcha(page, previous_id=first_captcha_id)
         page.click("#cloud-register")
         page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
         wait_cloud_message(page, "注册成功，已登录")
         reg_calls = [c for c in mock["calls"] if c["path"] == "/api/auth/register"]
         T.eq(len(reg_calls), 2, "注册请求发出两次（失败一次 + 成功一次）")
         T.eq(reg_calls[-1]["url"], "http://127.0.0.1:8123/api/auth/register", "注册请求使用配置的自定义服务器地址")
-        T.eq(reg_calls[-1]["body"], {"username": "云端用户", "password": "secret123"}, "注册请求体为用户名和密码")
+        reg_body = reg_calls[-1]["body"]
+        T.check(
+            isinstance(reg_body, dict) and reg_body.get("username") == "云端用户" and reg_body.get("password") == "secret123",
+            "注册请求体包含用户名和密码",
+        )
+        T.check(bool(reg_body.get("captchaId")) and bool(reg_body.get("captchaAnswer")), "注册请求体包含验证码")
+        T.check(reg_body.get("captchaId") != reg_calls[0]["body"].get("captchaId"), "注册失败后使用新的验证码")
         state = cloud_state(page)
         T.eq(state["loggedIn"], True, "注册成功后进入登录状态")
         T.eq(state["username"], "云端用户", "登录状态记录用户名")
@@ -8226,6 +8457,7 @@ def test_cloud_account(browser):
 
         page.fill("#cloud-username", "云端用户")
         page.fill("#cloud-password", "wrongpass")
+        login_captcha_id, _ = fill_cloud_captcha(page)
         mock["fail"] = "login_401"
         page.click("#cloud-login")
         wait_cloud_message(page, "用户名或密码错误")
@@ -8233,13 +8465,20 @@ def test_cloud_account(browser):
         T.eq(cloud_state(page)["busy"], False, "登录失败后状态复位")
         mock["fail"] = None
         page.fill("#cloud-password", "secret123")
+        fill_cloud_captcha(page, previous_id=login_captcha_id)
         page.locator("#cloud-password").press("Enter")
         page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
         wait_cloud_message(page, "登录成功")
         login_calls = [c for c in mock["calls"] if c["path"] == "/api/auth/login"]
         T.eq(len(login_calls), 2, "登录请求发出两次（失败一次 + 成功一次）")
         T.eq(login_calls[-1]["url"], "http://127.0.0.1:8765/api/auth/login", "默认同源模式请求当前站点 /api/auth/login")
-        T.eq(login_calls[-1]["body"], {"username": "云端用户", "password": "secret123"}, "登录请求体正确")
+        login_body = login_calls[-1]["body"]
+        T.check(
+            isinstance(login_body, dict) and login_body.get("username") == "云端用户" and login_body.get("password") == "secret123",
+            "登录请求体包含用户名和密码",
+        )
+        T.check(bool(login_body.get("captchaId")) and bool(login_body.get("captchaAnswer")), "登录请求体包含验证码")
+        T.check(login_body.get("captchaId") != login_calls[0]["body"].get("captchaId"), "登录失败后使用新的验证码")
         T.eq(page.locator("#cloud-message").inner_text(), "登录成功：云端用户", "登录成功提示正确")
         T.eq(page.locator("#cloud-password").input_value(), "", "回车登录成功后不保留密码")
 
@@ -8939,6 +9178,7 @@ def test_cloud_management(browser):
         T.eq(page.locator("#cloud-delete-account").is_visible(), False, "未登录不显示注销账号按钮")
         page.fill("#cloud-username", "管理用户")
         page.fill("#cloud-password", "secret123")
+        fill_cloud_captcha(page)
         page.click("#cloud-register")
         page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
         wait_cloud_message(page, "注册成功")
@@ -9309,6 +9549,7 @@ def wait_social_ready(page, timeout=5000):
 def register_cloud_user(page, username, password="secret123"):
     page.fill("#cloud-username", username)
     page.fill("#cloud-password", password)
+    fill_cloud_captcha(page)
     page.click("#cloud-register")
     page.wait_for_function(
         "(u) => { const s = window.KanaCloud.getState(); return s.loggedIn && s.username === u; }",
@@ -10521,6 +10762,655 @@ def test_backup_export_import(browser):
 # 主流程
 # ---------------------------------------------------------------------------
 
+
+# ---------------------------------------------------------------------------
+# 17. v1.6.0 安全验证、找回密码提示、管理员重置密码、学习报告与 PWA
+# ---------------------------------------------------------------------------
+
+def test_security_ui(browser):
+    mock = {
+        "users": {},
+        "tokens": {},
+        "sync": {},
+        "scores": [],
+        "calls": [],
+        "fail": None,
+        "next_id": 0,
+        "seq": 0,
+        "options": 0,
+        "leaderboard": cloud_leaderboard_mock(),
+    }
+    handler = cloud_make_handler(mock)
+    context, page, monitor = new_context(browser, route_handler=handler)
+    try:
+        go_view(page, "progress")
+        captcha_calls = lambda: [c for c in mock["calls"] if c["path"] == "/api/auth/captcha"]
+        T.eq(len(captcha_calls()), 0, "未交互时不请求验证码")
+        T.eq(page.locator("#cloud-captcha-question").inner_text(), "点击获取验证码", "初始验证码按钮显示获取提示")
+        T.eq(page.locator("#cloud-captcha-refresh").is_visible(), True, "显示换一题按钮")
+        T.eq(page.locator("#cloud-captcha-answer").is_visible(), True, "显示验证码答案输入框")
+        hint_text = page.locator("#cloud-auth-box .cloud-field-hint").inner_text()
+        T.check("至少 6 位" in hint_text and "弱密码" in hint_text, "密码输入框下方提示密码强度要求")
+
+        T.eq(page.locator("#cloud-forgot-hint").is_hidden(), True, "忘记密码提示默认隐藏")
+        page.click("#cloud-forgot-password")
+        T.eq(page.locator("#cloud-forgot-hint").is_visible(), True, "点击忘记密码显示提示")
+        T.eq(page.locator("#cloud-forgot-password").get_attribute("aria-expanded"), "true", "忘记密码按钮 aria-expanded 正确")
+        forgot_text = page.locator("#cloud-forgot-hint").inner_text()
+        T.check("管理员" in forgot_text and "重置密码" in forgot_text and "临时密码" in forgot_text, "忘记密码提示联系管理员重置")
+        T.check("不通过邮箱" in forgot_text and "邮箱找回" not in forgot_text.replace("不通过邮箱找回", ""), "忘记密码提示说明不接邮箱找回")
+        page.click("#cloud-forgot-password")
+        T.eq(page.locator("#cloud-forgot-hint").is_hidden(), True, "再次点击隐藏忘记密码提示")
+        T.eq(page.locator("#cloud-forgot-password").get_attribute("aria-expanded"), "false", "再次点击后 aria-expanded 为 false")
+
+        page.focus("#cloud-username")
+        cid1, ans1 = fill_cloud_captcha(page)
+        T.eq(len(captcha_calls()), 1, "聚焦输入框后自动获取一次验证码")
+        T.eq(captcha_calls()[-1]["method"], "GET", "验证码使用 GET 请求")
+        T.eq(captcha_calls()[-1]["auth"], "", "验证码请求无需登录")
+        c1 = cloud_state(page)["captcha"]
+        T.check(bool(re.match(r"^\d+\s*[+-]\s*\d+\s*=\s*\?$", c1["question"])), "验证码题面为算术题")
+        T.eq(page.locator("#cloud-captcha-question").inner_text().strip(), c1["question"], "验证码题面显示在按钮上")
+
+        page.click("#cloud-captcha-refresh")
+        cid2, ans2 = fill_cloud_captcha(page, previous_id=cid1)
+        T.check(cid2 != cid1, "点击换一题生成新验证码")
+        T.eq(len(captcha_calls()), 2, "点击换一题请求新验证码")
+        c2 = cloud_state(page)["captcha"]
+        T.check(bool(solve_captcha_question(c2["question"])), "刷新后题面仍可解析")
+        page.click("#cloud-captcha-question")
+        cid3, ans3 = fill_cloud_captcha(page, previous_id=cid2)
+        T.check(cid3 != cid2, "点击题面也可刷新验证码")
+        T.eq(len(captcha_calls()), 3, "点击题面请求新验证码")
+
+        mock["fail"] = "captcha_500"
+        page.click("#cloud-captcha-refresh")
+        page.wait_for_selector("#cloud-captcha-error:not([hidden])")
+        T.check("验证码加载失败" in page.locator("#cloud-captcha-error").inner_text(), "验证码加载失败显示中文提示")
+        T.check("验证码服务暂时不可用" in page.locator("#cloud-captcha-error").inner_text(), "验证码加载失败显示服务端原因")
+        T.eq(page.locator("#cloud-captcha-question").is_enabled(), True, "验证码加载失败后按钮可重试")
+        mock["fail"] = None
+        page.click("#cloud-captcha-question")
+        cid4, ans4 = fill_cloud_captcha(page)
+        T.eq(page.locator("#cloud-captcha-error").is_hidden(), True, "重试成功后隐藏验证码错误")
+        T.eq(len(captcha_calls()), 5, "验证码请求次数与交互一致")
+
+        page.fill("#cloud-username", "securityuser")
+        page.fill("#cloud-password", "123456")
+        page.click("#cloud-register")
+        page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "注册成功，已登录：securityuser")
+        reg_body = last_call(mock, "/api/auth/register")["body"]
+        T.check(bool(reg_body.get("captchaId")) and bool(reg_body.get("captchaAnswer")), "注册提交验证码字段")
+        T.eq(reg_body.get("username"), "securityuser", "注册提交用户名")
+        T.eq(mock["users"].get("securityuser"), "123456", "Mock 收到注册密码")
+
+        page.click("#cloud-logout")
+        page.wait_for_function("() => !window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "已退出登录")
+
+        page.fill("#cloud-username", "captchauser")
+        page.fill("#cloud-password", "secret123")
+        cid_wrong, _ = fill_cloud_captcha(page)
+        page.fill("#cloud-captcha-answer", "999")
+        before_bad = len(captcha_calls())
+        page.click("#cloud-register")
+        wait_cloud_message(page, "验证码不正确")
+        page.wait_for_function("() => !window.KanaCloud.getState().busy")
+        T.eq(cloud_state(page)["loggedIn"], False, "验证码错误保持未登录")
+        T.check("is-error" in page.locator("#cloud-message").get_attribute("class"), "验证码错误提示为错误样式")
+        T.eq(page.locator("#cloud-captcha-answer").input_value(), "", "验证码错误后清空答案输入")
+        cid_after_bad, _ = fill_cloud_captcha(page, previous_id=cid_wrong)
+        T.check(cid_after_bad != cid_wrong, "验证码错误后自动刷新新题")
+        T.eq(len(captcha_calls()), before_bad + 1, "验证码错误后自动请求新验证码")
+        T.check("captchauser" not in mock["users"], "验证码错误不会注册用户")
+        page.click("#cloud-register")
+        page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "注册成功，已登录：captchauser")
+
+        page.click("#cloud-logout")
+        page.wait_for_function("() => !window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "已退出登录")
+        page.fill("#cloud-username", "captchauser")
+        page.fill("#cloud-password", "secret123")
+        cid_429, _ = fill_cloud_captcha(page)
+        mock["fail"] = "login_429"
+        before_429 = len(captcha_calls())
+        page.click("#cloud-login")
+        wait_cloud_message(page, "登录尝试过于频繁，请稍后再试（12 秒）")
+        page.wait_for_function("() => !window.KanaCloud.getState().busy")
+        T.eq(cloud_state(page)["loggedIn"], False, "登录限频时保持未登录")
+        T.check("is-error" in page.locator("#cloud-message").get_attribute("class"), "登录限频提示为错误样式")
+        cid_after_429, _ = fill_cloud_captcha(page, previous_id=cid_429)
+        T.check(cid_after_429 != cid_429, "登录限频失败后自动刷新验证码")
+        T.eq(len(captcha_calls()), before_429 + 1, "登录限频失败后刷新验证码请求一次")
+        login_body = last_call(mock, "/api/auth/login")["body"]
+        T.check(bool(login_body.get("captchaId")) and bool(login_body.get("captchaAnswer")), "登录提交验证码字段")
+        mock["fail"] = None
+        page.click("#cloud-login")
+        page.wait_for_function("() => window.KanaCloud.getState().loggedIn")
+        wait_cloud_message(page, "登录成功：captchauser")
+        T.eq(page.locator("#cloud-auth-box").is_hidden(), True, "登录后隐藏验证码表单")
+        T.eq(page.locator("#cloud-captcha-answer").is_visible(), False, "登录后验证码输入不可见")
+        assert_cloud_clean(monitor, "安全验证界面")
+    finally:
+        context.close()
+
+
+def test_admin_users_ui(browser):
+    mock = {
+        "users": {},
+        "tokens": {},
+        "sync": {},
+        "scores": [],
+        "calls": [],
+        "fail": None,
+        "next_id": 0,
+        "seq": 0,
+        "options": 0,
+        "leaderboard": cloud_leaderboard_mock(),
+        "admins": ["boss"],
+    }
+    handler = cloud_make_handler(mock)
+    context_a, page_a, monitor_a = new_context(browser, route_handler=handler)
+    context_b, page_b, monitor_b = new_context(browser, route_handler=handler)
+    context_c, page_c, monitor_c = new_context(browser, route_handler=handler)
+    try:
+        go_view(page_a, "progress")
+        register_cloud_user(page_a, "boss")
+        go_view(page_b, "progress")
+        register_cloud_user(page_b, "alice")
+        T.eq(mock["user_ids"].get("boss"), 1, "管理员先注册分配 ID 1")
+        T.eq(mock["user_ids"].get("alice"), 2, "普通用户后注册分配 ID 2")
+        mock["scores"].append(
+            {"username": "alice", "mode": "kana2romaji", "timeMs": 5000, "accuracy": 100, "detail": "测试"}
+        )
+        go_view(page_a, "progress")
+        T.eq(page_a.locator("#admin-users-panel").count(), 1, "管理员在学习记录页看到用户管理面板")
+        T.eq(page_a.locator("#admin-users-refresh").inner_text().strip(), "加载用户列表", "初始按钮提示加载用户列表")
+        T.eq(
+            len([c for c in mock["calls"] if c["path"] == "/api/admin/users"]),
+            0,
+            "管理员面板不自动请求用户列表",
+        )
+        T.check("管理员可查看注册用户并重置密码" in page_a.locator("#admin-users-panel").inner_text(), "面板说明管理员重置密码用途")
+        page_a.click("#admin-users-refresh")
+        page_a.wait_for_function(
+            "() => { const s = window.KanaCloud.getState().adminUsers; return s.loaded && !s.loading && s.items.length === 2; }"
+        )
+        list_calls = [c for c in mock["calls"] if c["path"] == "/api/admin/users"]
+        T.eq(len(list_calls), 1, "点击加载用户列表请求一次")
+        T.check(list_calls[0]["auth"].startswith("Bearer tok-"), "用户列表请求携带管理员鉴权")
+        T.eq(page_a.locator(".admin-user-item").count(), 2, "用户列表显示 2 个注册用户")
+        boss_row = page_a.locator('.admin-user-item[data-admin-user-id="1"]')
+        alice_row = page_a.locator('.admin-user-item[data-admin-user-id="2"]')
+        T.check("boss" in boss_row.inner_text() and "管理员" in boss_row.inner_text(), "管理员行显示用户名与管理员标记")
+        T.check("当前账号" in boss_row.inner_text(), "管理员行标记当前账号")
+        T.eq(boss_row.locator("[data-admin-reset-password]").is_disabled(), True, "当前管理员重置按钮禁用")
+        T.check("alice" in alice_row.inner_text(), "普通用户行显示用户名")
+        T.check("练习 1 次" in alice_row.inner_text(), "普通用户行显示练习次数")
+        T.eq(alice_row.locator("[data-admin-reset-password]").is_enabled(), True, "普通用户重置按钮可用")
+        T.eq(page_a.locator("#admin-reset-result").count(), 0, "初始不显示临时密码结果")
+
+        dialogs = []
+
+        def dismiss_reset(dialog):
+            dialogs.append(dialog.message)
+            dialog.dismiss()
+
+        page_a.once("dialog", dismiss_reset)
+        page_a.click('[data-admin-reset-password][data-admin-username="alice"]')
+        page_a.wait_for_timeout(200)
+        T.eq(len(dialogs), 1, "重置密码弹出确认框")
+        T.check("alice" in dialogs[0] and "登录会话" in dialogs[0], "确认框说明目标用户与会话失效")
+        T.eq(len(mock["resets"]), 0, "取消确认不发送重置请求")
+        T.eq(page_a.locator("#admin-reset-result").count(), 0, "取消确认不显示临时密码")
+
+        page_a.once("dialog", lambda dialog: dialog.accept())
+        page_a.click('[data-admin-reset-password][data-admin-username="alice"]')
+        page_a.wait_for_function("() => !!window.KanaCloud.getState().adminUsers.resetResult")
+        page_a.wait_for_selector("#admin-temp-password")
+        reset_calls = [c for c in mock["calls"] if "/reset-password" in c["path"]]
+        T.eq(len(reset_calls), 1, "确认后发送一次重置密码请求")
+        T.eq(reset_calls[0]["path"], "/api/admin/users/2/reset-password", "重置请求路径包含目标用户 ID")
+        T.eq(reset_calls[0]["method"], "POST", "重置密码使用 POST")
+        T.check(reset_calls[0]["auth"].startswith("Bearer tok-"), "重置密码携带管理员鉴权")
+        temp_password = page_a.locator("#admin-temp-password").inner_text().strip()
+        T.check(bool(re.match(r"^Kana-Test\d{4}$", temp_password)), "页面显示临时密码")
+        T.eq(temp_password, mock["resets"][-1]["temporaryPassword"], "临时密码来自服务端响应")
+        T.eq(mock["users"].get("alice"), temp_password, "Mock 用户密码已更新为临时密码")
+        T.check("已重置「alice」的密码" in page_a.locator("#admin-reset-result").inner_text(), "重置结果标题正确")
+        T.check("请通过安全方式告知用户" in page_a.locator("#admin-reset-result").inner_text(), "重置结果提示安全告知")
+        T.eq(page_a.locator("#admin-copy-password").is_visible(), True, "显示复制临时密码按钮")
+        msg_text = page_a.locator("#admin-users-message").inner_text()
+        T.check("已重置该用户密码" in msg_text and "及时修改" in msg_text, "重置成功提示来自服务端中文信息")
+        T.check("is-ok" in page_a.locator("#admin-users-message").get_attribute("class"), "重置成功提示为成功样式")
+        T.eq([name for name in mock["tokens"].values() if name == "alice"], [], "重置后目标用户旧会话全部失效")
+
+        go_view(page_c, "progress")
+        page_c.fill("#cloud-username", "alice")
+        page_c.fill("#cloud-password", temp_password)
+        fill_cloud_captcha(page_c)
+        page_c.click("#cloud-login")
+        page_c.wait_for_function(
+            "() => { const s = window.KanaCloud.getState(); return s.loggedIn && s.username === 'alice'; }"
+        )
+        wait_cloud_message(page_c, "登录成功：alice")
+        assert_cloud_clean(monitor_a, "管理员用户管理")
+        assert_cloud_clean(monitor_b, "普通用户会话")
+        assert_cloud_clean(monitor_c, "临时密码登录")
+    finally:
+        context_a.close()
+        context_b.close()
+        context_c.close()
+
+
+REPORT_LOCAL_INIT = """
+(() => {
+  const pad = (n) => String(n).padStart(2, '0');
+  const key = (offset) => {
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() - offset);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  };
+  const iso = (offset, hour) => {
+    const d = new Date();
+    d.setDate(d.getDate() - offset);
+    d.setHours(hour, 0, 0, 0);
+    return d.toISOString();
+  };
+  const today = key(0), yesterday = key(1);
+  window.__testDays = { today, yesterday };
+  const store = {
+    stats: { total: 20, correct: 15, bestStreak: 5, sessions: 3, byMode: { kana2romaji: { answered: 20, correct: 15, sessions: 2, bestAccuracy: 80 } } },
+    known: { 'h:あ': true, 'h:い': true },
+    mastery: { 'h:あ': 'known', 'h:い': 'known' },
+    reviewQueue: [],
+    wrong: {},
+    lessons: {},
+    course: { completed: { '001-a-row-greetings': true }, lastLessonId: '001-a-row-greetings', quiz: {} },
+    records: [
+      { id: 'r1', category: 'kana2romaji', timeMs: 60000, accuracy: 80, date: iso(0, 10), detail: '本地今日一', newRecord: true },
+      { id: 'r2', category: 'kana2romaji', timeMs: 30000, accuracy: 100, date: iso(0, 11), detail: '本地今日二', newRecord: false },
+      { id: 'r3', category: 'flash', timeMs: 90000, accuracy: 60, date: iso(1, 10), detail: '本地昨日', newRecord: false }
+    ],
+    recent: {},
+    goal: {
+      dailyTarget: 20,
+      days: {
+        [today]: { answered: 20, correct: 15, target: 20, stamped: true },
+        [yesterday]: { answered: 10, correct: 8, target: 20, stamped: false }
+      },
+      stamps: 1
+    },
+    srs: {},
+    prefs: { chartScript: 'hira', practiceScript: 'hira', scope: 'seion', count: 10, memoryLevel: '4x3', chartMask: false, sound: true }
+  };
+  localStorage.setItem('kanacho:v1', JSON.stringify(store));
+})();
+"""
+
+
+def test_report_page(browser):
+    context, page, monitor = new_context(browser, init_script=REPORT_LOCAL_INIT)
+    days = page.evaluate("() => window.__testDays")
+    try:
+        T.eq(page.locator('.nav-btn[data-view="report"]').count(), 1, "主导航包含学习报告入口")
+        T.check("学习报告" in page.locator('.nav-btn[data-view="report"]').inner_text(), "学习报告入口文案正确")
+        go_view(page, "report")
+        T.eq(page.locator("#view-report").is_visible(), True, "点击进入学习报告页面")
+        T.eq(page.locator("#report-source").get_attribute("data-source"), "local", "未登录报告标记为本地统计")
+        T.check("本地统计" in page.locator("#report-source").inner_text(), "未登录显示本地统计说明")
+        T.eq(page.locator("[data-report-week-days]").inner_text(), "2", "近 7 天学习天数统计正确")
+        T.eq(page.locator("[data-report-week-time]").inner_text(), "3 分钟", "近 7 天总用时格式化正确")
+        T.eq(page.locator("[data-report-sessions]").inner_text(), "3", "报告练习轮次统计正确")
+        T.eq(page.locator("[data-report-accuracy]").inner_text(), "75%", "报告总正确率统计正确")
+        T.eq(page.locator("[data-report-total-time]").inner_text(), "3 分钟", "报告累计总用时正确")
+        T.eq(page.locator("[data-report-streak]").inner_text(), "2", "报告连续学习天数正确")
+        T.eq(page.locator("[data-report-stamps]").inner_text(), "1", "报告累计印章正确")
+        T.check(bool(re.match(r"^\d+%$", page.locator("[data-report-mastery]").inner_text())), "报告掌握进度百分比显示正确")
+        T.check("已掌握 2 /" in page.locator('[data-report-card="mastery"]').inner_text(), "报告掌握进度显示已掌握假名数量")
+        T.eq(page.locator(".report-day-col").count(), 7, "正确率趋势展示近 7 天")
+        today_col = page.locator('.report-day-col[data-report-day="%s"]' % days["today"])
+        yesterday_col = page.locator('.report-day-col[data-report-day="%s"]' % days["yesterday"])
+        T.eq(today_col.get_attribute("data-report-day-sessions"), "2", "今日趋势轮次正确")
+        T.eq(today_col.get_attribute("data-report-day-accuracy"), "90", "今日趋势正确率按天合并正确")
+        T.eq(today_col.get_attribute("data-report-day-time"), "90000", "今日趋势用时正确")
+        T.eq(yesterday_col.get_attribute("data-report-day-sessions"), "1", "昨日趋势轮次正确")
+        T.eq(yesterday_col.get_attribute("data-report-day-accuracy"), "60", "昨日趋势正确率正确")
+        T.eq(page.locator(".report-day-col.is-active").count(), 2, "趋势图仅标记活跃天")
+        T.eq(page.locator(".report-mode-row").count(), 2, "按模式统计展示两种模式")
+        kana_row = page.locator('.report-mode-row[data-report-mode="kana2romaji"]')
+        flash_row = page.locator('.report-mode-row[data-report-mode="flash"]')
+        T.check("看假名选罗马音" in kana_row.inner_text(), "模式统计显示模式名称")
+        T.check("2 轮" in kana_row.inner_text() and "90%" in kana_row.inner_text(), "模式统计显示轮次与正确率")
+        T.check("1 分 30 秒" in kana_row.inner_text(), "模式统计显示用时格式化")
+        T.check("1 轮" in flash_row.inner_text() and "60%" in flash_row.inner_text(), "闪卡模式统计正确")
+        T.check("width:" in (page.locator("#report-mastery-fill").get_attribute("style") or ""), "掌握进度条设置宽度")
+        T.check("待复习假名" in page.locator("#report-mastery-panel").inner_text(), "掌握进度面板显示待复习信息")
+        T.eq([u for u in monitor["requests"] if "/api/" in u], [], "未登录学习报告不发起 API 请求")
+        page.click("#report-refresh")
+        T.eq(page.locator("#report-source").get_attribute("data-source"), "local", "本地模式刷新报告保持本地统计")
+        page.click('[data-report-go="practice"]')
+        page.wait_for_function("() => !document.getElementById('view-practice').hidden")
+        go_view(page, "report")
+        page.click('[data-report-go="course"]')
+        page.wait_for_function("() => !document.getElementById('view-course').hidden")
+        go_view(page, "report")
+        assert_clean(monitor, "学习报告（本地）")
+    finally:
+        context.close()
+
+    # 云端报告 + 本地合并 + 刷新 + 失败回退
+    cloud_init = """
+    (() => {
+      const pad = (n) => String(n).padStart(2, '0');
+      const key = (offset) => {
+        const d = new Date();
+        d.setHours(12, 0, 0, 0);
+        d.setDate(d.getDate() - offset);
+        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+      };
+      const iso = (offset, hour) => {
+        const d = new Date();
+        d.setDate(d.getDate() - offset);
+        d.setHours(hour, 0, 0, 0);
+        return d.toISOString();
+      };
+      const today = key(0), yesterday = key(1), earlier = key(3);
+      window.__testDays = { today, yesterday, earlier };
+      const store = {
+        stats: { total: 10, correct: 10, bestStreak: 3, sessions: 1, byMode: {} },
+        known: { 'h:あ': true, 'h:い': true },
+        mastery: { 'h:あ': 'known', 'h:い': 'known' },
+        reviewQueue: [],
+        wrong: {},
+        lessons: {},
+        course: { completed: {}, lastLessonId: '', quiz: {} },
+        records: [
+          { id: 'local-r1', category: 'kana2romaji', timeMs: 60000, accuracy: 100, date: iso(3, 10), detail: '本地三天前', newRecord: false }
+        ],
+        recent: {},
+        goal: {
+          dailyTarget: 20,
+          days: {
+            [today]: { answered: 20, correct: 20, target: 20, stamped: true },
+            [yesterday]: { answered: 10, correct: 10, target: 20, stamped: false }
+          },
+          stamps: 1
+        },
+        srs: {},
+        prefs: { chartScript: 'hira', practiceScript: 'hira', scope: 'seion', count: 10, memoryLevel: '4x3', chartMask: false, sound: true }
+      };
+      localStorage.setItem('kanacho:v1', JSON.stringify(store));
+      localStorage.setItem('kanacho:cloud:v1', JSON.stringify({
+        serverUrl: '',
+        token: 'tok-report',
+        user: { id: 1, username: 'reportuser', isAdmin: false },
+        expiresAt: '2027-01-15T08:00:00Z',
+        lastSyncAt: '',
+        syncVersion: 0
+      }));
+    })();
+    """
+    cloud_mock = {
+        "users": {"reportuser": "secret123"},
+        "tokens": {"tok-report": "reportuser"},
+        "user_ids": {"reportuser": 1},
+        "sync": {},
+        "scores": [],
+        "calls": [],
+        "fail": None,
+        "next_id": 1,
+        "seq": 0,
+        "options": 0,
+        "leaderboard": cloud_leaderboard_mock(),
+    }
+    cloud_handler = cloud_make_handler(cloud_mock)
+    context2, page2, monitor2 = new_context(
+        browser, init_script=cloud_init, route_handler=cloud_handler
+    )
+    days2 = page2.evaluate("() => window.__testDays")
+    cloud_mock["reports"]["reportuser"] = {
+        "ok": True,
+        "generatedAt": "2026-12-17T10:00:00Z",
+        "totals": {"sessions": 5, "timeMs": 600000, "accuracy": 88, "bestAccuracy": 100},
+        "week": {"days": 7, "activeDays": 2, "sessions": 4, "timeMs": 480000, "accuracy": 90},
+        "byMode": [
+            {"mode": "kana2romaji", "sessions": 3, "timeMs": 300000, "accuracy": 92},
+            {"mode": "flash", "sessions": 2, "timeMs": 300000, "accuracy": 82},
+        ],
+        "days": [
+            {"date": days2["today"], "sessions": 2, "timeMs": 240000, "accuracy": 95},
+            {"date": days2["yesterday"], "sessions": 2, "timeMs": 240000, "accuracy": 85},
+        ],
+    }
+    try:
+        go_view(page2, "report")
+        page2.wait_for_function(
+            "() => { const s = window.KanaCloud.getState().report; return s.loaded && !s.loading && s.source === 'cloud'; }"
+        )
+        report_calls = [c for c in cloud_mock["calls"] if c["path"] == "/api/reports/summary"]
+        T.eq(len(report_calls), 1, "登录后查看报告请求一次学习报告接口")
+        T.eq(report_calls[0]["method"], "GET", "学习报告接口使用 GET")
+        T.check(report_calls[0]["auth"].startswith("Bearer tok-report"), "学习报告请求携带登录鉴权")
+        T.eq(page2.locator("#report-source").get_attribute("data-source"), "cloud", "登录后报告标记为云端统计")
+        T.check("已结合云端练习记录" in page2.locator("#report-source").inner_text(), "报告显示云端来源说明")
+        T.check("5 条" in page2.locator("#report-source").inner_text(), "报告显示云端记录条数")
+        T.eq(page2.locator("[data-report-sessions]").inner_text(), "5", "云端练习轮次采用云端统计")
+        T.eq(page2.locator("[data-report-total-time]").inner_text(), "10 分钟", "云端累计总用时正确")
+        T.eq(page2.locator("[data-report-accuracy]").inner_text(), "88%", "云端总正确率正确")
+        T.eq(page2.locator("[data-report-week-days]").inner_text(), "3", "本周学习天数合并云端与本地活跃天")
+        T.eq(page2.locator("[data-report-week-time]").inner_text(), "9 分钟", "本周总用时合并云端与本地记录")
+        T.eq(page2.locator("[data-report-streak]").inner_text(), "2", "云端报告保留本地连续学习天数")
+        T.eq(page2.locator("[data-report-stamps]").inner_text(), "1", "云端报告保留本地累计印章")
+        T.check("已掌握 2 /" in page2.locator('[data-report-card="mastery"]').inner_text(), "云端报告保留本地掌握进度")
+        today_col2 = page2.locator('.report-day-col[data-report-day="%s"]' % days2["today"])
+        earlier_col2 = page2.locator('.report-day-col[data-report-day="%s"]' % days2["earlier"])
+        T.eq(today_col2.get_attribute("data-report-day-sessions"), "2", "云端趋势今日轮次正确")
+        T.eq(today_col2.get_attribute("data-report-day-accuracy"), "95", "云端趋势今日正确率正确")
+        T.eq(today_col2.get_attribute("data-report-day-time"), "240000", "云端趋势今日用时正确")
+        T.check("is-cloud" in today_col2.get_attribute("class"), "云端活跃日标记 is-cloud")
+        T.eq(earlier_col2.get_attribute("data-report-day-sessions"), "1", "本地记录合并到三天前趋势")
+        T.eq(earlier_col2.get_attribute("data-report-day-accuracy"), "100", "本地记录正确率保留")
+        T.check("is-cloud" not in earlier_col2.get_attribute("class"), "本地活跃日不标记云端")
+        T.eq(page2.locator(".report-mode-row").count(), 2, "云端报告显示两种模式统计")
+        kana_row2 = page2.locator('.report-mode-row[data-report-mode="kana2romaji"]')
+        T.check("3 轮" in kana_row2.inner_text() and "92%" in kana_row2.inner_text(), "云端模式轮次与正确率正确")
+        T.check("5 分钟" in kana_row2.inner_text(), "云端模式用时显示正确")
+
+        cloud_mock["reports"]["reportuser"]["totals"]["sessions"] = 6
+        page2.click("#report-refresh")
+        page2.wait_for_function(
+            "() => { const s = window.KanaCloud.getState().report; return s.loaded && !s.loading && document.querySelector('[data-report-sessions]').textContent === '6'; }"
+        )
+        report_calls = [c for c in cloud_mock["calls"] if c["path"] == "/api/reports/summary"]
+        T.eq(len(report_calls), 2, "点击刷新再次请求学习报告")
+        T.eq(page2.locator("#report-refresh").inner_text().strip(), "刷新报告", "刷新完成后按钮文案恢复")
+
+        cloud_mock["fail"] = "report_500"
+        page2.click("#report-refresh")
+        page2.wait_for_function(
+            "() => { const s = window.KanaCloud.getState().report; return !s.loading && !!s.error; }"
+        )
+        page2.wait_for_selector("#report-error")
+        T.eq(page2.locator("#report-source").get_attribute("data-source"), "local", "云端报告失败回退本地统计")
+        T.check("云端报告加载失败，已显示本地统计" in page2.locator("#report-error").inner_text(), "报告失败显示中文回退提示")
+        T.check("学习报告暂时不可用" in page2.locator("#report-error").inner_text(), "报告失败显示服务端原因")
+        T.eq(page2.locator("[data-report-sessions]").inner_text(), "1", "回退后显示本地练习轮次")
+        T.eq(page2.locator("[data-report-total-time]").inner_text(), "1 分钟", "回退后显示本地累计用时")
+        T.eq(page2.locator("[data-report-accuracy]").inner_text(), "100%", "回退后显示本地总正确率")
+        T.eq(
+            len([c for c in cloud_mock["calls"] if c["path"] == "/api/reports/summary"]),
+            3,
+            "失败场景也请求了学习报告接口",
+        )
+        cloud_mock["fail"] = None
+        page2.click("#report-refresh")
+        page2.wait_for_function(
+            "() => { const s = window.KanaCloud.getState().report; return s.loaded && !s.loading && s.source === 'cloud' && !document.getElementById('report-error'); }"
+        )
+        T.eq(page2.locator("#report-error").count(), 0, "恢复成功后清除报告错误提示")
+        assert_cloud_clean(monitor2, "学习报告（云端）")
+    finally:
+        context2.close()
+
+    # 移动端 390/360 报告页无横向溢出
+    context3, page3, monitor3 = new_context(
+        browser,
+        viewport={"width": 390, "height": 844},
+        mobile=True,
+        init_script=REPORT_LOCAL_INIT,
+    )
+    try:
+        go_view(page3, "report")
+        page3.wait_for_selector("#report-overview")
+        assert_no_overflow(page3, "390px 学习报告")
+        page3.screenshot(path=str(ARTIFACTS / "mobile-390-report.png"))
+        page3.set_viewport_size({"width": 360, "height": 780})
+        page3.wait_for_timeout(150)
+        assert_no_overflow(page3, "360px 学习报告")
+        page3.screenshot(path=str(ARTIFACTS / "mobile-360-report.png"))
+        assert_clean(monitor3, "移动端学习报告")
+    finally:
+        context3.close()
+
+
+def test_pwa(browser):
+    def api_probe(route):
+        route.fulfill(
+            status=200,
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-store",
+            },
+            body=json.dumps({"ok": True}, ensure_ascii=False),
+        )
+
+    context, page, monitor = new_context(browser, route_handler=api_probe)
+    try:
+        manifest_href = page.locator('link[rel="manifest"]').get_attribute("href")
+        T.eq(manifest_href, "manifest.webmanifest", "页面声明 manifest.webmanifest")
+        T.eq(page.locator('link[rel="apple-touch-icon"]').get_attribute("href"), "icons/apple-touch-icon.png", "页面声明 apple-touch-icon")
+        icon_links = page.locator('link[rel="icon"]').evaluate_all("(els) => els.map((el) => el.getAttribute('href'))")
+        T.check("icons/icon-192.png" in icon_links, "页面声明 192 PNG 图标")
+        T.check("favicon.svg" in icon_links, "页面保留 SVG favicon")
+
+        info = page.evaluate(
+            """async () => {
+              const link = document.querySelector('link[rel="manifest"]');
+              const res = await fetch(link.href);
+              const manifest = await res.json();
+              return { status: res.status, manifest };
+            }"""
+        )
+        T.eq(info["status"], 200, "manifest 可访问返回 200")
+        manifest = info["manifest"]
+        T.check("かな帖" in manifest.get("name", ""), "manifest 名称包含站点名")
+        T.check(bool(manifest.get("short_name")), "manifest 包含 short_name")
+        T.eq(manifest.get("start_url"), "./index.html", "manifest start_url 正确")
+        T.eq(manifest.get("scope"), "./", "manifest scope 正确")
+        T.eq(manifest.get("display"), "standalone", "manifest display 为 standalone")
+        T.check(manifest.get("theme_color", "").startswith("#"), "manifest theme_color 正确")
+        icons = manifest.get("icons") or []
+        T.check(len(icons) >= 3, "manifest 声明至少 3 个图标")
+        sizes = [item.get("sizes") for item in icons]
+        T.check("192x192" in sizes and "512x512" in sizes, "manifest 包含 192 与 512 图标")
+        T.check(any(item.get("purpose") == "maskable" for item in icons), "manifest 包含 maskable 图标")
+        T.eq([item["src"] for item in icons if "http://" in item["src"] or "https://" in item["src"]], [], "manifest 图标不含外链")
+
+        for icon in icons:
+            src = icon["src"]
+            with urllib.request.urlopen("http://127.0.0.1:8765/" + src, timeout=5) as res:
+                data = res.read()
+                T.eq(res.status, 200, "manifest 图标 %s 可访问" % src)
+            T.eq(data[:8], b"\x89PNG\r\n\x1a\n", "manifest 图标 %s 为 PNG" % src)
+            width, height = struct.unpack(">II", data[16:24])
+            T.eq("%dx%d" % (width, height), icon["sizes"], "manifest 图标 %s 尺寸正确" % src)
+
+        page.wait_for_function(
+            "() => { const p = window.KanaCloud.getState().pwa; return p.supported && p.registered; }"
+        )
+        sw_info = page.evaluate(
+            """async () => {
+              const reg = await navigator.serviceWorker.ready;
+              const keys = await caches.keys();
+              const cache = await caches.open('kanacho-static-v1.6.0');
+              const requests = await cache.keys();
+              return {
+                scope: reg.scope,
+                active: reg.active ? reg.active.scriptURL : '',
+                keys,
+                urls: requests.map((req) => req.url),
+                controller: !!navigator.serviceWorker.controller,
+                pwa: window.KanaCloud.getState().pwa
+              };
+            }"""
+        )
+        T.eq(sw_info["pwa"]["registered"], True, "PWA 状态记录 Service Worker 已注册")
+        T.eq(sw_info["pwa"]["error"], "", "Service Worker 注册无错误")
+        T.check(sw_info["active"].endswith("/sw.js"), "Service Worker 脚本为 /sw.js")
+        T.check(sw_info["scope"].startswith("http://127.0.0.1:8765/"), "Service Worker 作用域覆盖站点根")
+        T.check("kanacho-static-v1.6.0" in sw_info["keys"], "缓存名称包含当前版本 v1.6.0")
+        cached = sw_info["urls"]
+        for asset in [
+            "/",
+            "/index.html",
+            "/css/style.css",
+            "/js/data.js",
+            "/js/content.js",
+            "/js/score.js",
+            "/js/live.js",
+            "/js/tutor.js",
+            "/js/app.js",
+            "/favicon.svg",
+            "/manifest.webmanifest",
+            "/icons/icon-192.png",
+            "/icons/icon-512.png",
+            "/icons/icon-maskable-512.png",
+            "/icons/apple-touch-icon.png",
+        ]:
+            T.check(
+                any(url == "http://127.0.0.1:8765" + asset for url in cached),
+                "Service Worker 缓存核心资源 %s" % asset,
+            )
+        T.eq([url for url in cached if "/api/" in url], [], "Service Worker 不缓存 API 请求")
+        T.check(all(url.startswith("http://127.0.0.1:8765/") for url in cached), "Service Worker 仅缓存同源资源")
+
+        api_result = page.evaluate("async () => { const res = await fetch('/api/auth/captcha'); return await res.json(); }")
+        T.eq(api_result.get("ok"), True, "SW 控制下 API 请求正常返回")
+        page.wait_for_timeout(200)
+        cached_after = page.evaluate(
+            "async () => { const cache = await caches.open('kanacho-static-v1.6.0'); const reqs = await cache.keys(); return reqs.map((r) => r.url); }"
+        )
+        T.eq(cached_after, cached, "API 请求后静态缓存不新增接口地址")
+
+        page.evaluate("async () => { await caches.open('kanacho-static-v0.9.0'); }")
+        page.evaluate(
+            "async () => { const reg = await navigator.serviceWorker.getRegistration(); if (reg) await reg.unregister(); }"
+        )
+        page.reload(wait_until="load")
+        page.wait_for_selector("#chart-sections .kana-cell")
+        keys_after = page.evaluate(
+            """async () => {
+              await navigator.serviceWorker.ready;
+              for (let i = 0; i < 50; i += 1) {
+                const keys = await caches.keys();
+                if (keys.includes('kanacho-static-v1.6.0') && !keys.includes('kanacho-static-v0.9.0')) return keys;
+                await new Promise((resolve) => setTimeout(resolve, 100));
+              }
+              return await caches.keys();
+            }"""
+        )
+        T.check("kanacho-static-v0.9.0" not in keys_after, "Service Worker 激活后清理旧版本缓存")
+        T.check("kanacho-static-v1.6.0" in keys_after, "重新注册后保留当前版本缓存")
+        assert_clean(monitor, "PWA 缓存与注册")
+    finally:
+        context.close()
+
+
 def run(name, fn, browser):
     print("\n== %s ==" % name)
     try:
@@ -10587,6 +11477,10 @@ def main():
                 ("课程与课时", test_course),
                 ("移动端响应式", test_mobile),
                 ("课程移动端响应式", test_course_mobile),
+                ("安全验证与忘记密码界面（模拟 API）", test_security_ui),
+                ("管理员用户列表与重置密码（模拟 API）", test_admin_users_ui),
+                ("学习报告（本地 / 云端）", test_report_page),
+                ("PWA 注册与缓存", test_pwa),
                 ("file:// 打开", test_file_protocol),
                 ("零外部依赖", test_offline_assets),
             ]

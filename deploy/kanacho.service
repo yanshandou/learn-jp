@@ -4,7 +4,7 @@
 #   - 将本文件复制到 /etc/systemd/system/kanacho.service
 #   - 确保 /opt/kanacho/.env 存在且权限为 600（不要提交到仓库）
 [Unit]
-Description=Kanacho site and cloud backend (v1.5.0)
+Description=Kanacho site and cloud backend (v1.6.0)
 After=network.target mariadb.service mysql.service
 Wants=network.target
 

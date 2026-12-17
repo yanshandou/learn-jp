@@ -25,6 +25,9 @@
     })();
   </script>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -42,6 +45,7 @@
         <button type="button" class="nav-btn" data-view="course">课程</button>
         <button type="button" class="nav-btn" data-view="practice">练习</button>
         <button type="button" class="nav-btn" data-view="progress">学习记录</button>
+        <button type="button" class="nav-btn" data-view="report">学习报告</button>
         <button type="button" class="nav-sound" id="sound-toggle" aria-pressed="true" aria-label="提示音开关" title="提示音：开">
           <span class="nav-sound-icon" aria-hidden="true">♪</span>
           <span class="nav-sound-label">提示音</span>
@@ -237,6 +241,17 @@
           <p>默认只保存在当前浏览器里；登录云端账号后可手动同步进度并参与全站排行榜，未登录时保持纯本地模式。</p>
         </div>
         <div id="progress-content"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-report" hidden>
+      <div class="container">
+        <div class="page-head">
+          <p class="eyebrow">LEARNING REPORT</p>
+          <h1>学习报告</h1>
+          <p>查看近 7 天学习天数、总用时、正确率趋势与掌握进度；未登录时基于本机统计生成，登录后自动结合云端练习记录。</p>
+        </div>
+        <div id="report-content"></div>
       </div>
     </section>
   </main>

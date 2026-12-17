@@ -75,6 +75,14 @@ class Settings:
     sync_max_bytes: int = 512 * 1024
     score_rate_limit: int = 20
     score_rate_window: int = 60
+    auth_rate_window: int = 60
+    register_rate_limit: int = 10
+    login_rate_limit: int = 20
+    login_failure_limit: int = 5
+    login_failure_window: int = 300
+    chat_rate_limit: int = 30
+    chat_rate_window: int = 60
+    captcha_ttl: int = 300
     ai_base_url: str = "https://api.openai.com/v1"
     ai_api_key: str = ""
     ai_timeout: float = 45.0
@@ -99,6 +107,14 @@ class Settings:
             sync_max_bytes=_env_int("SYNC_MAX_BYTES", 512 * 1024, 1024),
             score_rate_limit=_env_int("SCORE_RATE_LIMIT", 20, 1),
             score_rate_window=_env_int("SCORE_RATE_WINDOW", 60, 1),
+            auth_rate_window=_env_int("AUTH_RATE_WINDOW", 60, 1),
+            register_rate_limit=_env_int("REGISTER_RATE_LIMIT", 10, 1),
+            login_rate_limit=_env_int("LOGIN_RATE_LIMIT", 20, 1),
+            login_failure_limit=_env_int("LOGIN_FAILURE_LIMIT", 5, 1),
+            login_failure_window=_env_int("LOGIN_FAILURE_WINDOW", 300, 1),
+            chat_rate_limit=_env_int("CHAT_RATE_LIMIT", 30, 1),
+            chat_rate_window=_env_int("CHAT_RATE_WINDOW", 60, 1),
+            captcha_ttl=_env_int("CAPTCHA_TTL", 300, 30),
             ai_base_url=_env_str("AI_BASE_URL", "https://api.openai.com/v1")
             or "https://api.openai.com/v1",
             ai_api_key=_env_str("AI_API_KEY", ""),

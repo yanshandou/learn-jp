@@ -1,7 +1,7 @@
 # かな帖 · 开发与架构文档
 
-> 对应代码版本：v1.5.0（tag `v1.5.0`）  
-> 本文依据仓库当前源码、`content/README.md`、git 提交历史与 GitHub Release（v1.0.0–v1.5.0）整理，所有功能、字段、接口与测试数字均以仓库实际实现和 Release 记录为准。  
+> 对应代码版本：v1.6.0（tag `v1.6.0`）
+> 本文依据仓库当前源码、`content/README.md`、git 提交历史与 GitHub Release（v1.0.0–v1.6.0）整理，所有功能、字段、接口与测试数字均以仓库实际实现和 Release 记录为准。
 > 面向使用与部署的概览见 [README](../README.md)，课程内容格式约定见 [content/README.md](../content/README.md)。
 
 ## 目录
@@ -18,10 +18,10 @@
 
 「かな帖 · 五十音入门」是面向中文学习者的日语五十音学习站，覆盖平假名、片假名的清音、浊音 / 半浊音与拗音，共 **208 个假名**（104 个假名格 × 平 / 片两种写法）。项目坚持**本地优先**：
 
-- 前端是零框架、零构建工具、零外部 CDN 的原生 HTML / CSS / JavaScript 单页应用，直接用 `file://` 打开 `index.html` 即可离线使用全部基础功能（含 v1.4.0 课程内容与 v1.5.0 学习数据导出 / 导入）。
-- 静态托管或未登录时页面加载不发起任何 `/api/` 请求；页面由后端托管时仅加载同源公开课时接口 `GET /api/lessons`，不携带账号凭据；不访问外部网络。
-- v1.2.0 起提供可选的 FastAPI + Uvicorn + MySQL 后端，同一进程可同时托管静态站点与账号、云同步、排行榜（全站 / 好友 / 班级）、好友与班级、在线课时与管理员课程管理、AI 代理接口。
-- 当前仅以代码仓库与 Release 压缩包分发，不提供在线托管站点或 GitHub Pages 部署；v1.5.0 提供 `deploy/`（systemd unit、Nginx 反代 + HTTPS 配置示例、上线检查清单）与 `docs/DEPLOY.md` 部署指南。
+- 前端是零框架、零构建工具、零外部 CDN 的原生 HTML / CSS / JavaScript 单页应用，直接用 `file://` 打开 `index.html` 即可离线使用全部基础功能（含 v1.4.0 课程内容、v1.5.0 学习数据导出 / 导入与 v1.6.0 学习报告与 PWA 缓存降级）。
+- 静态托管或未登录时页面加载不发起任何 `/api/` 请求；页面由后端托管时仅加载同源公开课时接口 `GET /api/lessons`，不携带账号凭据；不访问外部网络。v1.6.0 的验证码仅在用户聚焦登录 / 注册表单或提交时请求，`file://` 下不注册 Service Worker 且无报错。
+- v1.2.0 起提供可选的 FastAPI + Uvicorn + MySQL 后端，同一进程可同时托管静态站点与账号、云同步、排行榜（全站 / 好友 / 班级）、好友与班级、在线课时与管理员课程管理、AI 代理接口；v1.6.0 新增一次性验证码、认证与聊天限频、登录失败锁定、管理员用户管理与密码重置、题目学习报告汇总接口，并托管 PWA 的 manifest、Service Worker 与本地图标。
+- 当前仅以代码仓库与 Release 压缩包分发，不提供在线托管站点或 GitHub Pages 部署；v1.5.0 提供 `deploy/`（systemd unit、Nginx 反代 + HTTPS 配置示例、上线检查清单）与 `docs/DEPLOY.md` 部署指南；v1.6.0 更新部署指南与检查清单，补充防刷变量、转发头与 PWA HTTPS 要求。
 
 ### 1.2 功能清单
 
@@ -34,13 +34,16 @@
 | 每日目标与打卡 | 今日题数目标（10 / 20 / 30 / 50，默认 20）、进度条、达到目标盖当日印章、连续学习天数、累计印章；历史保留最近 400 天 |
 | 简化 SRS | 假名与课程词汇复习阶段，间隔按 1 → 3 → 7 → 14 天递增，答错或「没记住」重置为 1 天后；今日复习入口（优先到期假名四选一，其次词汇自评） |
 | 假名描红与主题 | Canvas 手写描红板（鼠标 / 触屏、清空、下一个、平 / 片切换）；主题三态（跟随系统 / 浅色 / 深色）、页面加载前预置主题避免闪烁 |
-| 云端账号（可选） | 注册 / 登录 / 登出 / 当前用户、修改密码（其他会话失效）、注销账号（删除账号及云端数据）；登录状态存本机 `localStorage` |
+| 云端账号（可选） | 注册 / 登录 / 登出 / 当前用户（注册与登录需一次性算术验证码，拒重复字符与常见弱密码，按 IP 限频与登录失败锁定）、修改密码（其他会话失效）、注销账号（删除账号及云端数据）；登录状态存本机 `localStorage` |
+| 安全防刷与账号管理（v1.6.0） | 一次性算术验证码 `GET /api/auth/captcha`；注册 / 登录按 IP 滑动窗口限频，登录失败 5 次锁定（用户名 + IP）；基础密码强度校验；`/api/chat` 按登录用户（`X-Kanacho-Token`）或 IP 限频；登录页「忘记密码？」提示联系管理员；管理员「用户管理」加载用户列表并重置密码返回一次性临时密码（`Kana-` + 10 位随机字符，清空目标会话、禁止重置自己） |
 | 云同步 | 整份学习进度快照上传 / 恢复；服务端大小上限（默认 512 KiB）、`version` 递增、`baseVersion` / `baseUpdatedAt` 冲突检测；冲突时前端确认覆盖或取消 |
 | 全站排行榜 | 登录后完成一轮自动提交成绩；`GET /api/leaderboard` 公开 Top 20，每用户取最好成绩，可按模式筛选；服务端校验模式、正确率、用时与限频。v1.5.0 扩展为个人榜 / 全站榜 / 好友榜 / 班级榜 4 个标签页，好友榜与班级榜需登录、复用每用户最好成绩逻辑并校验班级成员身份 |
 | 好友与班级（v1.5.0） | 用户名搜索（含关系状态）、好友申请 / 收到列表 / 同意 / 拒绝 / 好友列表 / 删好友；创建班级（唯一 8 位邀请码）、按码加入（幂等）、退出（创建者退出即解散）、我的班级、复制邀请码、切换班级看班级榜 |
 | 学习数据导出 / 导入（v1.5.0） | 学习记录页导出 `kanacho:v1` 学习数据为 `kanacho-backup-YYYYMMDD-HHMMSS.json`（不含云端 token 与 AI 助教 Key）；导入兼容包装 / 原始学习数据 JSON，校验字段并二次确认覆盖后写回本地并刷新界面 |
+| 学习报告（v1.6.0） | 新增「学习报告」主导航视图：近 7 天学习天数、本周总用时、练习轮次、总正确率、累计用时、连续学习 / 印章、掌握进度、每日正确率趋势柱状图、按模式统计与快捷入口；未登录仅本地统计不请求 API，登录后请求 `GET /api/reports/summary` 合并云端总轮次 / 正确率 / 模式 / 每日汇总，失败回退本地 |
+| PWA（v1.6.0） | `manifest.webmanifest` + 4 个本地 PNG 图标（192 / 512 / maskable 512 / apple-touch-icon）+ `sw.js`：预缓存 15 个核心静态资源、激活清理旧版本缓存、导航 network-first 回退首页、静态 cache-first；仅缓存同源 GET 静态资源，跳过 `/api/` 与带 `Authorization` / `X-Kanacho-Token` 请求；HTTPS / localhost 注册，`file://` 与普通 HTTP 不注册无报错；后端 no-cache 与 `Service-Worker-Allowed: /` |
 | AI 助教 | 离线基础答疑、OpenAI 兼容接口、浏览器内置 Prompt API（若可用）三通道；当前页面上下文与课程上下文；页面元素框选引用与自动上下文高亮；Web Speech 语音输入 / 朗读 / 连续对话；Gemini Live 实时语音（浏览器直连） |
-| 后端与部署支持 | FastAPI 路由、PBKDF2 密码哈希、会话 token 摘要、MySQL 5.7 / 8.0 / MariaDB 兼容 8 张表、`/api/chat` 代理与 v1.5.0 好友 / 班级 / 在线课时 / 管理员接口、静态站点同进程托管、`.env.example`（含 `ADMIN_USERNAMES`）、`deploy/`（systemd unit、Nginx 反代 + HTTPS 示例、`CHECKLIST.md`）、`docs/DEPLOY.md` |
+| 后端与部署支持 | FastAPI 路由、PBKDF2 密码哈希、会话 token 摘要、MySQL 5.7 / 8.0 / MariaDB 兼容 8 张表（v1.6.0 无 schema 变化）、`/api/chat` 代理与限频、v1.5.0 好友 / 班级 / 在线课时 / 管理员课程管理接口、v1.6.0 验证码 / 限频 / 登录失败锁定 / 管理员用户与重置密码 / 学习报告 / PWA 静态托管、静态站点同进程托管、`.env.example`（含 `ADMIN_USERNAMES` 与防刷变量）、`deploy/`（systemd unit、Nginx 反代 + HTTPS 示例、`CHECKLIST.md`）、`docs/DEPLOY.md` |
 | 内容工具 | `tools/validate_content.py` 课程结构与字段校验；`tools/build_content.py` 生成 `js/content.js`（`--check` 校验同步） |
 | 响应式与无障碍 | 360px 及以上布局，浅 / 暗色均无横向溢出；假名格原生按钮、键盘操作、`aria-pressed`、`aria-live` 等 |
 
@@ -49,7 +52,7 @@
 | 层次 | 技术 |
 | --- | --- |
 | 前端 | 原生 HTML5、CSS3、ES5 风格 IIFE JavaScript；无前端框架、无打包器、无外部字体 / CDN |
-| 浏览器能力 | `localStorage`、Fetch API + `AbortController`、Canvas 2D、Web Speech API（`speechSynthesis` / `SpeechRecognition`）、MediaRecorder、Web Audio API（AudioWorklet，降级 ScriptProcessor）、WebSocket、可选 `LanguageModel` Prompt API |
+| 浏览器能力 | `localStorage`、Fetch API + `AbortController`、Canvas 2D、Web Speech API（`speechSynthesis` / `SpeechRecognition`）、MediaRecorder、Web Audio API（AudioWorklet，降级 ScriptProcessor）、WebSocket、可选 `LanguageModel` Prompt API；v1.6.0 新增 Service Worker + Cache Storage + Web App Manifest |
 | 内容构建 | Python 3 脚本读取 `content/*.json` 并生成 `js/content.js`（`window.KANA_COURSE`），兼容 `file://` |
 | 后端 | Python 3.10+（README 推荐 3.12）、FastAPI、Uvicorn、PyMySQL、python-dotenv、`cryptography`（MySQL 8 默认认证插件支持）、`httpx`（测试客户端依赖） |
 | 数据库 | MySQL 5.7 / 8.0 或 MariaDB 10.x；InnoDB、`utf8mb4`、`utf8mb4_unicode_ci`；共 8 张表（`users`、`sessions`、`sync_data`、`practice_records`、`friendships`、`classes`、`class_members`、`lessons`） |
@@ -61,8 +64,15 @@
 
 ```text
 .
-├── index.html                      # 页面结构、内联主题预置脚本与 SVG 图标
+├── index.html                      # 页面结构、内联主题预置脚本、SVG 图标与 report 视图
 ├── favicon.svg
+├── manifest.webmanifest            # PWA manifest（本地图标、standalone、start_url ./index.html）
+├── sw.js                           # Service Worker（预缓存 15 个核心静态资源、版本清理、跳过 API / 凭据）
+├── icons/
+│   ├── icon-192.png
+│   ├── icon-512.png
+│   ├── icon-maskable-512.png
+│   └── apple-touch-icon.png
 ├── css/
 │   └── style.css                   # 全站样式、暗色主题与移动端适配
 ├── js/
@@ -70,8 +80,8 @@
 │   ├── content.js                  # 由 tools/build_content.py 生成的课程数据（window.KANA_COURSE）
 │   ├── score.js                    # 跟读参考评分纯函数（window.KanaScore）
 │   ├── live.js                     # Gemini Live 实时语音模块（window.KanaLive）
-│   ├── tutor.js                    # AI 助教、上下文框选、离线答疑、语音与 Live UI（window.KanaTutor）
-│   └── app.js                      # 学习页面、练习、课程、SRS、记录、云同步等主逻辑（window.KanaApp / KanaCloud）
+│   ├── tutor.js                    # AI 助教、上下文框选、离线答疑、语音与 Live UI（window.KanaTutor；同源 /api/chat 附 X-Kanacho-Token）
+│   └── app.js                      # 学习页面、练习、课程、SRS、记录、学习报告、云同步、验证码 / 管理员用户重置等主逻辑（window.KanaApp / KanaCloud）
 ├── content/
 │   ├── course.json                 # 课程元信息与课时索引
 │   ├── lessons/
@@ -82,13 +92,13 @@
 │   └── build_content.py            # 校验并生成 js/content.js（--check 只检查）
 ├── backend/
 │   ├── __init__.py
-│   ├── app.py                      # FastAPI 应用：账号 / 同步 / 排行榜 / 好友与班级 / 在线课时与管理员 CRUD / AI 代理 / 静态托管
+│   ├── app.py                      # FastAPI 应用：账号 / 验证码防刷 / 同步 / 排行榜 / 好友与班级 / 在线课时与管理员 CRUD / 管理员用户与重置密码 / 学习报告 / 限频 AI 代理 / 静态与 PWA 托管
 │   ├── lessons.py                  # 课时校验、静态课时读取与在线课时合并逻辑
-│   ├── config.py                   # 环境变量与根目录 .env 读取（含 ADMIN_USERNAMES）
+│   ├── config.py                   # 环境变量与根目录 .env 读取（含 ADMIN_USERNAMES 与防刷 / 验证码 / 聊天限频）
 │   ├── db.py                       # MySQL 连接、建库、建表与幂等迁移
-│   ├── security.py                 # 密码哈希、token 摘要、用户名 / 密码校验
+│   ├── security.py                 # 密码哈希、token 摘要、用户名 / 密码强度校验
 │   ├── init_db.py                  # 数据库初始化命令行入口
-│   └── schema.sql                  # 8 张表结构（MySQL 5.7 / 8.0 兼容）
+│   └── schema.sql                  # 8 张表结构（MySQL 5.7 / 8.0 兼容；v1.6.0 无变化）
 ├── deploy/
 │   ├── kanacho.service             # systemd unit 示例
 │   ├── nginx-kanacho.conf          # Nginx 反向代理 + HTTPS 示例
@@ -98,7 +108,7 @@
 │   └── DEVELOPMENT.md              # 本文档
 ├── server.py                       # 旧版兼容：本地静态服务器 + /api/chat 代理（仅标准库）
 ├── tests/
-│   ├── smoke.py                    # Playwright 前端回归测试（49 个测试段）
+│   ├── smoke.py                    # Playwright 前端回归测试（53 个测试段）
 │   ├── test_backend.py             # 后端 API 与安全逻辑测试
 │   └── test_e2e_backend.py         # 真实后端 + MariaDB + Uvicorn + Playwright 端到端测试
 ├── requirements.txt                # 后端 Python 依赖
@@ -111,7 +121,7 @@
 
 #### 方式一：直接打开（完全离线）
 
-解压 Release 压缩包后直接双击 `index.html`（或 `file://` 打开）。可使用五十音图、课程、全部本地练习、SRS、每日目标、描红、主题、记录与离线 AI 助教；`localStorage` 键按源（`file://`）隔离。语音朗读、录音跟读、实时语音等依赖安全上下文的能力会受限并自动降级或提示。
+解压 Release 压缩包后直接双击 `index.html`（或 `file://` 打开）。可使用五十音图、课程、全部本地练习、SRS、每日目标、描红、主题、记录、学习报告（本地统计）与离线 AI 助教；`localStorage` 键按源（`file://`）隔离。语音朗读、录音跟读、实时语音等依赖安全上下文的能力会受限并自动降级或提示；v1.6.0 的 Service Worker 在 `file://` 下不会注册且无报错，页面仍可离线使用（不启用缓存加速）。
 
 #### 方式二：本地静态服务器
 
@@ -121,7 +131,7 @@ python3 -m http.server 8765
 # 浏览器访问 http://127.0.0.1:8765/
 ```
 
-`tests/smoke.py` 默认访问 `http://127.0.0.1:8765/index.html`，运行前端回归前需先启动该静态服务器。
+`tests/smoke.py` 默认访问 `http://127.0.0.1:8765/index.html`，运行前端回归前需先启动该静态服务器。在 `http://localhost` / `http://127.0.0.1` 或 HTTPS 下浏览器允许注册 Service Worker，可用于本地验证 PWA 缓存；普通局域网 HTTP 地址不会注册 Service Worker。
 
 #### 方式三：旧版本地服务器（静态托管 + `/api/chat` 代理）
 
@@ -149,13 +159,13 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 # 或：python3 -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
-启动后访问 `http://127.0.0.1:8000/`（静态站与 API 同源）、`/api/health`（返回 `{"ok":true,"version":"1.5.0","database":"ok"}`）与 `/api/docs`（OpenAPI 文档）。也可以只把后端作为 API 服务：前端单独由静态服务器托管，在「学习记录 → 云端账号」把服务器地址填为后端地址（如 `http://127.0.0.1:8000`），并在 `.env` 的 `CORS_ORIGINS` 中允许前端来源。管理员用户名在 `.env` 的 `ADMIN_USERNAMES` 中配置（逗号分隔、忽略大小写），注册时写入 `users.is_admin`，登录时按当前配置同步。生产部署（systemd、Nginx 反向代理 + HTTPS、上线检查清单与备份）详见 [DEPLOY.md](DEPLOY.md)、`deploy/` 与 README。
+启动后访问 `http://127.0.0.1:8000/`（静态站与 API 同源）、`/api/health`（返回 `{"ok":true,"version":"1.6.0","database":"ok"}`）与 `/api/docs`（OpenAPI 文档）。也可以只把后端作为 API 服务：前端单独由静态服务器托管，在「学习记录 → 云端账号」把服务器地址填为后端地址（如 `http://127.0.0.1:8000`），并在 `.env` 的 `CORS_ORIGINS` 中允许前端来源。管理员用户名在 `.env` 的 `ADMIN_USERNAMES` 中配置（逗号分隔、忽略大小写），注册时写入 `users.is_admin`，登录时按当前配置同步；v1.6.0 起管理员可在「用户管理」查看用户并重置密码（生成一次性临时密码并清空目标会话）。`.env.example` 另提供 `AUTH_RATE_WINDOW`、`REGISTER_RATE_LIMIT`、`LOGIN_RATE_LIMIT`、`LOGIN_FAILURE_LIMIT`、`LOGIN_FAILURE_WINDOW`、`CAPTCHA_TTL`、`CHAT_RATE_LIMIT`、`CHAT_RATE_WINDOW` 防刷变量。PWA 在 HTTPS 或 localhost 下生效，生产环境通过 Nginx 配置 HTTPS 后访问；Nginx 需转发 `X-Real-IP` / `X-Forwarded-For` 使按 IP 限频与登录失败锁定按真实客户端 IP 计数。生产部署（systemd、Nginx 反向代理 + HTTPS、上线检查清单与备份）详见 [DEPLOY.md](DEPLOY.md)、`deploy/` 与 README。
 
 ## 2. 开发记录
 
 ### 2.1 版本时间线
 
-以下提交时间、Release 发布时间均为 UTC；v1.0.0–v1.4.0 日期为 2026-12-16，v1.5.0 日期为 2026-12-17；所有 tag 均指向对应提交且远程存在。
+以下提交时间、Release 发布时间均为 UTC；v1.0.0–v1.4.0 日期为 2026-12-16，v1.5.0 与 v1.6.0 日期为 2026-12-17；所有 tag 均指向对应提交且远程存在。
 
 | 版本 | 提交时间（UTC） | Commit | Release 时间（UTC） | Release 标题 |
 | --- | --- | --- | --- | --- |
@@ -165,6 +175,7 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 | v1.3.0 | 11:50:29 | [35bcbcf7bf342faa9262a0a0f74adcbbf507dfb4](https://github.com/yanshandou/learn-jp/commit/35bcbcf7bf342faa9262a0a0f74adcbbf507dfb4) | 11:50:49 | [v1.3.0 · 每日目标、SRS、描红与暗色模式](https://github.com/yanshandou/learn-jp/releases/tag/v1.3.0) |
 | v1.4.0 | 22:25:07 | [9eed2811a2d2e2f86fc914fef4b003ee461e6c0b](https://github.com/yanshandou/learn-jp/commit/9eed2811a2d2e2f86fc914fef4b003ee461e6c0b) | 22:25:25 | [v1.4.0 · 课程与课时](https://github.com/yanshandou/learn-jp/releases/tag/v1.4.0) |
 | v1.5.0 | 2026-12-17 | tag `v1.5.0`（见 Release 页） | 2026-12-17 | [v1.5.0 · 好友与班级、在线课时与学习数据导出导入](https://github.com/yanshandou/learn-jp/releases/tag/v1.5.0) |
+| v1.6.0 | 2026-12-17 | tag `v1.6.0`（见 Release 页） | 2026-12-17 | [v1.6.0 · 安全防刷、管理员重置密码、学习报告与 PWA](https://github.com/yanshandou/learn-jp/releases/tag/v1.6.0) |
 
 ### 2.2 各版本测试与发布资产
 
@@ -176,8 +187,9 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 | v1.3.0 | 后端 585 断言 0 失败；前端 2,994 断言 0 失败；真实 FastAPI + MariaDB 端到端 64 断言 0 失败 | 270,943 字节 | `73e3cbb24b95713be58c2e8d0f64096850611e71c2dab4030f58a2d53d68cb46` |
 | v1.4.0 | 后端 587 断言 0 失败；前端 3,260 断言 0 失败（46 个测试段）；真实 FastAPI + MariaDB + Mock AI 端到端 85 断言 0 失败 | 310,156 字节 | `fb76aa161fc5aff695bddd129a121893fa1f071d1247de761b5bfd4f6419a249` |
 | v1.5.0 | 后端 902 断言 0 失败（真实 MariaDB）；前端 3,581 断言 0 失败（49 个测试段）；真实后端 + MariaDB + Uvicorn + Playwright 端到端 148 断言 0 失败 | 394,863 字节 | `8e6c1b4522c5ca056677f5eb0acea425786ef24ead232bcc466f547badaa87fa` |
+| v1.6.0 | 后端 1,112 断言 0 失败（真实 MariaDB）；前端 3,845 断言 0 失败（53 个测试段）；真实后端 + MariaDB + Uvicorn + Playwright 端到端 292 断言 0 失败 | 530,683 字节（39 个文件） | `ae6a0b4089e4ab29c1875f603935018a300acf38d79c6b04a370825e334bdd53` |
 
-说明：v1.4.0 发布包清单共 27 个文件；v1.5.0 发布包在 v1.4.0 基础上新增 `backend/lessons.py`、`tests/test_e2e_backend.py`、`deploy/`（3 个文件）与 `docs/DEPLOY.md`（共 33 个文件），包含静态前端、`backend/`、`content/`、`tools/`、`deploy/`、`docs/DEPLOY.md`、`tests/`、`server.py`、`requirements.txt`、`.env.example` 与 `README.md`；不包含 `.git`、`.env`、`.gitignore`、`docs/DEVELOPMENT.md`、`kanacho-site.zip` 自身或 Python 缓存。`.env.example` 仅含占位值，`.env` 被 `.gitignore` 忽略；发布包内不含任何真实凭据或测试日志。`.gitignore` 已排除 `.env`、`kanacho-site.zip`、`tests/artifacts/`、`tests/*.log` 与 `__pycache__`。
+说明：v1.4.0 发布包清单共 27 个文件；v1.5.0 发布包在 v1.4.0 基础上新增 `backend/lessons.py`、`tests/test_e2e_backend.py`、`deploy/`（3 个文件）与 `docs/DEPLOY.md`（共 33 个文件）；v1.6.0 发布包再新增 `manifest.webmanifest`、`sw.js` 与 `icons/` 下 4 个 PNG 图标（共 39 个文件）。发布包包含静态前端、`backend/`、`content/`、`tools/`、`deploy/`、`docs/DEPLOY.md`、`tests/`、`server.py`、`requirements.txt`、`.env.example` 与 `README.md`；不包含 `.git`、`.env`、`.gitignore`、`docs/DEVELOPMENT.md`、`kanacho-site.zip` 自身、测试日志 / 临时元数据或 Python 缓存。`.env.example` 仅含占位值，`.env` 被 `.gitignore` 忽略；发布包内不含任何真实凭据或测试日志。`.gitignore` 已排除 `.env`、`kanacho-site.zip`、`tests/artifacts/`、`tests/*.log`、`tests/*.pid`、测试临时 JSON / HTML 与 `__pycache__`。
 
 ### 2.3 逐版本更新摘要
 
@@ -225,6 +237,15 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 - 部署：`/api/health` 返回 `version: "1.5.0"` 与 `database` 状态（异常 503 `unavailable`）；新增 `deploy/kanacho.service`、`deploy/nginx-kanacho.conf`、`deploy/CHECKLIST.md`、`docs/DEPLOY.md`；`.env.example` 增加 `ADMIN_USERNAMES`。
 - 测试：`tests/test_backend.py` 扩至 902 条断言、`tests/smoke.py` 扩至 49 个测试段 3,581 条断言，新增真实后端端到端测试 `tests/test_e2e_backend.py`（真实 Uvicorn + MariaDB + Playwright，148 条断言）。
 
+**v1.6.0（安全防刷、管理员重置密码、学习报告与 PWA）**
+
+- 安全防刷与账号保护：新增一次性算术验证码 `GET /api/auth/captcha`（前端在聚焦登录 / 注册表单、点击刷新或提交缺失时获取，错误后清空并自动换新题）；注册 / 登录按 IP 滑动窗口限频（`AUTH_RATE_WINDOW`、`REGISTER_RATE_LIMIT`、`LOGIN_RATE_LIMIT`）；登录失败按「用户名 + IP」5 次 / 300 秒锁定（`LOGIN_FAILURE_LIMIT`、`LOGIN_FAILURE_WINDOW`）；密码校验拒绝单字符重复与常见弱密码；`/api/chat` 按登录用户（`X-Kanacho-Token`，令牌无效或匿名按 IP）限频（`CHAT_RATE_LIMIT` / `CHAT_RATE_WINDOW`，默认 30 次 / 60 秒），超限统一 429 `rate_limited` / `too_many_attempts` + `Retry-After` + 中文提示；登录页新增「忘记密码？」提示联系管理员，不接入邮箱。
+- 管理员用户管理与密码重置：新增 `GET /api/admin/users`（返回用户、管理员标记、练习次数与最近练习时间）与 `POST /api/admin/users/{user_id}/reset-password`（生成 `Kana-` + 10 位随机临时密码、哈希入库并删除该用户全部会话；禁止重置自己 400 `cannot_reset_self`，不存在 404 `user_not_found`）；前端管理员可见「用户管理」面板，加载列表、二次确认重置并展示 / 复制临时密码，普通用户看不到入口。
+- 学习报告：新增主导航「学习报告」视图（`#view-report`）：近 7 天学习天数、本周总用时、练习轮次、总正确率、累计总用时、连续学习 / 印章、掌握进度、每日正确率趋势柱状图（7 天）、按模式统计与快捷入口（去练习 / 看课程）；未登录使用本地 `kanacho:v1` 统计且不请求 API，登录后请求 `GET /api/reports/summary` 并合并云端全量轮次 / 正确率 / 模式 / 每日汇总，请求失败回退本地并显示中文提示；支持手动刷新与移动端 360 / 390 布局。
+- PWA：新增 `manifest.webmanifest`（standalone、`start_url: ./index.html`、本地 192 / 512 / maskable 512 PNG 图标）与 `sw.js`（`CACHE_VERSION = 'v1.6.0'`，预缓存 15 个核心静态资源，安装后立即接管，激活清理旧版本缓存；导航 network-first 回退缓存首页，静态资源 cache-first；跳过 `/api/` 与携带 `Authorization` / `X-Kanacho-Token` 的请求，不缓存接口响应、会话令牌或学习数据）；`file://` 与普通 HTTP 不注册且无报错，HTTPS / localhost 生效；后端托管 `manifest.webmanifest`、`sw.js`（`Cache-Control: no-cache`、`Service-Worker-Allowed: /`）与 `icons/`，静态资源继续零外链。
+- 兼容与部署：数据库仍为 8 张表，v1.6.0 无 schema 变更，旧库无需迁移；`.env.example`、`README.md`、`docs/DEPLOY.md`、`deploy/CHECKLIST.md` 与 Nginx / systemd 示例同步更新防刷变量、真实 IP 转发头与 PWA HTTPS 要求。
+- 测试：`tests/test_backend.py` 扩至 1,112 条断言、`tests/smoke.py` 扩至 53 个测试段 3,845 条断言、`tests/test_e2e_backend.py` 扩至 292 条断言，全部通过。
+
 ### 2.4 关键修复与加固梳理
 
 按 Release 记录与当前实现，版本演进中形成的关键加固点包括：
@@ -232,9 +253,11 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 - **旧库兼容迁移**：`backend/db.py:init_database()` 在建表后查询 `information_schema.COLUMNS`，缺少 `sync_data.version` 时执行 `ALTER TABLE ... ADD COLUMN version ... AFTER payload_bytes`，保留旧数据且可重复执行。
 - **避免静默覆盖云端进度**：`PUT /api/sync` 在事务内 `SELECT ... FOR UPDATE`，校验 `baseVersion` 与 `baseUpdatedAt`，不一致返回 409 `sync_conflict`；前端把冲突交给用户确认强制覆盖或取消恢复。
 - **异常成绩与刷分防护**：提交成绩时校验模式白名单、正确率 0–100、用时 500–86400000 毫秒、清理 `detail`；按用户滑动窗口限频（默认 60 秒 20 条，超限 429 + `Retry-After`）。
-- **账号与会话安全**：密码 PBKDF2-HMAC-SHA256（260,000 次迭代、16 字节随机盐、`hmac.compare_digest` 比较）；会话令牌仅存 SHA-256 摘要、带过期时间；修改密码使其他会话失效；注销账号清理全部关联数据。
+- **账号与会话安全**：密码 PBKDF2-HMAC-SHA256（260,000 次迭代、16 字节随机盐、`hmac.compare_digest` 比较）；密码长度 6–128 且拒绝重复字符与常见弱密码；会话令牌仅存 SHA-256 摘要、带过期时间；修改密码使其他会话失效；注销账号清理全部关联数据。
+- **防刷与验证码（v1.6.0）**：算术验证码一次性（错误答案也立即作废，复用返回 400 `captcha_invalid`）、默认 300 秒过期、仅存后端进程内存且限制容量；注册 / 登录按真实客户端 IP 滑动窗口限频（优先 `X-Real-IP`，其次 `X-Forwarded-For` 首项，再回退连接地址）；登录失败按「用户名小写 + IP」5 次 / 300 秒临时锁定并返回 429 `too_many_attempts` 与 `Retry-After`，成功登录清除失败记录；`/api/chat` 按有效会话用户或 IP 限频；管理员重置密码生成 `Kana-` + 10 位随机临时密码、事务内更新哈希并删除目标全部会话，禁止重置自己，普通用户访问 `/api/admin/users*` 返回 403 `admin_required`。
+- **PWA 缓存边界（v1.6.0）**：Service Worker 只缓存同源 GET 静态资源，跳过 `/api/` 与携带 `Authorization` / `X-Kanacho-Token` 的请求；不缓存接口响应、登录令牌、临时密码或学习数据；版本更新清理旧 `kanacho-static-*` 缓存；仅在 HTTPS 或 localhost / 127.0.0.1 / `[::1]` 等安全上下文注册，`file://` 与普通 HTTP 静默跳过；后端对 `manifest.webmanifest` 与 `sw.js` 返回 `Cache-Control: no-cache`，`sw.js` 附加 `Service-Worker-Allowed: /`。
 - **错误与响应收敛**：统一中文错误 JSON 与错误码；数据库异常映射 503；`/api/` 响应 `Cache-Control: no-store`；全局 `X-Content-Type-Options: nosniff`；静态资源只暴露白名单目录 / 文件。
-- **隐私与离线保障**：页面加载不发起云请求；不引入外部资源；测试包含零外部依赖扫描与 `file://` 打开检查；`.env`、zip、缓存不进入 Git。
+- **隐私与离线保障**：页面加载不发起云请求（验证码只在用户聚焦登录 / 注册表单或点击刷新时请求）；不引入外部资源，manifest / Service Worker / 图标均为本地文件，测试扫描排除任何 `http://` / `https://` 外链；测试包含零外部依赖扫描与 `file://` 打开无报错检查；`.env`、zip、测试日志与缓存不进入 Git 或发布包。
 - **内容一致性约束**：`validate_content.py` 与 `build_content.py --check` 防止课时 JSON 与生成的 `js/content.js` 漂移；课程文本在前端渲染时经 `esc()` / `escAttr()` 转义。
 
 ## 3. 架构讲解
@@ -244,24 +267,28 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 ```text
 浏览器（静态前端）
 ├─ index.html 注入主题 → 依次加载 data.js / content.js / score.js / live.js / tutor.js / app.js
-├─ app.js：学习状态、练习、课程、SRS、目标、描红、主题、记录、云端账号、好友与班级、在线课时与管理员课程管理、学习数据导出 / 导入
+├─ app.js：学习状态、练习、课程、SRS、目标、描红、主题、记录、学习报告、云端账号、验证码防刷、管理员用户与密码重置、好友与班级、在线课时与管理员课程管理、学习数据导出 / 导入、Service Worker 注册
 │   ├─ localStorage：
 │   │    ├─ kanacho:v1          学习进度与偏好（可整份上传 / 恢复，也可导出 / 导入学习数据 JSON）
 │   │    ├─ kanacho:cloud:v1    服务器地址、会话 token、用户、同步版本（不进入学习数据导出）
 │   │    └─ kanacho:tutor:v1    AI 设置、消息历史、语音与 Live 配置（不进入学习数据导出）
-│   ├─ 可选 fetch → 后端 /api/*（仅用户操作或已配置后端时触发，静态离线加载不请求；后端同源时仅加载公开 /api/lessons）
-│   ├─ 可选 fetch → 自定义 OpenAI 兼容接口或 /api/chat
+│   ├─ 运行态内存（不落 localStorage）：验证码题面、管理员用户列表 / 临时密码、学习报告云端结果、PWA 注册状态
+│   ├─ Cache Storage：Service Worker 核心静态资源缓存（版本 `kanacho-static-v1.6.0`）
+│   ├─ 可选 fetch → 后端 /api/*（仅用户操作或已配置后端时触发，静态离线加载不请求；后端同源时启动仅加载公开 /api/lessons，验证码仅在表单聚焦 / 刷新时加载）
+│   ├─ 可选 fetch → 自定义 OpenAI 兼容接口或 /api/chat（同源 /api/chat 附带 X-Kanacho-Token 供按用户限频）
 │   └─ 可选 WebSocket → Gemini Live（浏览器直连，Key 仅存本机）
 └─ tutor.js：上下文构建、引用框选、离线 FAQ、模型 / Prompt API、语音与 Live 面板
 
 可选后端（backend/app.py）
 ├─ FastAPI 路由 + Pydantic 请求体 + 统一 ApiError
+├─ 验证码 / 认证与聊天限频 / 登录失败锁定 / 管理员用户与重置密码 / 学习报告聚合（单进程内存状态）
 ├─ lessons.py：课时字段校验、静态课时读取与在线 / 静态课时合并
 ├─ db.py 连接 MySQL（PyMySQL，事务，UTC 会话时区）
+├─ PWA 静态托管：manifest.webmanifest / sw.js（no-cache + Service-Worker-Allowed）/ icons/
 └─ schema.sql：users / sessions / sync_data / practice_records / friendships / classes / class_members / lessons
 ```
 
-前端 `index.html` 在加载 CSS / JS 前以内联脚本读取 `kanacho:v1` 的 `prefs.theme`（无则跟随系统）写入 `<html data-theme data-theme-mode>`，避免主题闪烁；后端提供页面时会在 `index.html` 中注入 `window.KANACHO_BACKEND = true;`，静态托管 / `file://` 下无此标记，前端据此决定是否加载在线课时；脚本依赖顺序为 `data.js → content.js → score.js → live.js → tutor.js → app.js`。主视图在 `chart`（五十音图）、`course`（课程）、`practice`（练习场）、`progress`（学习记录）之间切换。
+前端 `index.html` 在加载 CSS / JS 前以内联脚本读取 `kanacho:v1` 的 `prefs.theme`（无则跟随系统）写入 `<html data-theme data-theme-mode>`，避免主题闪烁；并声明 `manifest.webmanifest`、`icons/icon-192.png` 与 `icons/apple-touch-icon.png`（另保留 `favicon.svg`）。后端提供页面时会在 `index.html` 中注入 `window.KANACHO_BACKEND = true;`，静态托管 / `file://` 下无此标记，前端据此决定是否加载在线课时；脚本依赖顺序为 `data.js → content.js → score.js → live.js → tutor.js → app.js`。主视图在 `chart`（五十音图）、`course`（课程）、`practice`（练习场）、`progress`（学习记录）、`report`（学习报告）之间切换。
 
 ### 3.2 前端模块职责
 
@@ -271,20 +298,23 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 | `js/content.js` | 构建产物，不手工修改；内容为 `window.KANA_COURSE = {...}`，由 `content/` JSON 生成 |
 | `js/score.js` | 跟读参考评分纯函数：`toHiragana`、`normalize`、`levenshtein`、`similarity`、`clampConfidence`、`score`；导出 `window.KanaScore` |
 | `js/live.js` | Gemini Live 实时语音：WebSocket URL / setup 构建、PCM16 与 base64 转换、线性重采样、AudioWorklet / ScriptProcessor 采集、播放队列、字幕与状态、资源清理；导出 `window.KanaLive` |
-| `js/tutor.js` | AI 助教：状态持久化、通道选择、模型请求与超时、系统提示与上下文格式化、页面元素框选 / 引用 / 自动高亮、离线 FAQ、Prompt API、Web Speech 输入朗读、Live 面板与字幕；导出 `window.KanaTutor` |
-| `js/app.js` | 全部学习业务：假名图、弹窗、打码、描红、主题、提示音、练习设置与各模式、课程与课时（含在线课时合并与管理员课程管理）、每日目标、SRS、记录与个人 / 全站 / 好友 / 班级排行榜、云端账号 / 同步 / 云端成绩、好友与班级、学习数据导出 / 导入、语音跟读实验；导出 `window.KanaApp` 与 `window.KanaCloud` |
-| `index.html` | 静态 DOM 结构、弹窗 / 助教面板 / 引用 overlay 容器、移动端布局基础；由后端提供时注入 `window.KANACHO_BACKEND = true;` |
-| `css/style.css` | 全站样式、主题变量、暗色模式、响应式与描红 / 助教 / 课程 / 排行榜标签 / 好友与班级 / 课程管理等组件样式 |
-| `server.py` | 旧版标准库本地服务器：静态托管 + `/api/chat` 代理（默认 8765） |
-| `backend/*` | FastAPI 应用（含好友 / 班级 / 在线课时 / 管理员课程管理）、配置（含 `ADMIN_USERNAMES`）、数据库、安全工具、初始化脚本与 `lessons.py` 课时校验 / 合并模块 |
+| `js/tutor.js` | AI 助教：状态持久化、通道选择、模型请求与超时、系统提示与上下文格式化、页面元素框选 / 引用 / 自动高亮、离线 FAQ、Prompt API、Web Speech 输入朗读、Live 面板与字幕；同源 `/api/chat` 请求自动附带 `X-Kanacho-Token`（`Authorization` 仍用于上游 Key）；导出 `window.KanaTutor` |
+| `js/app.js` | 全部学习业务：假名图、弹窗、打码、描红、主题、提示音、练习设置与各模式、课程与课时（含在线课时合并与管理员课程管理）、每日目标、SRS、记录与个人 / 全站 / 好友 / 班级排行榜、学习报告（本地统计 / 云端合并）、云端账号 / 同步 / 云端成绩、验证码获取与刷新、管理员用户列表与重置密码、好友与班级、学习数据导出 / 导入、Service Worker 注册、语音跟读实验；导出 `window.KanaApp` 与 `window.KanaCloud` |
+| `index.html` | 静态 DOM 结构、主导航（含 `data-view="report"` 学习报告入口）、`#view-report` 报告视图、弹窗 / 助教面板 / 引用 overlay 容器、移动端布局基础、manifest 与本地 PNG 图标声明；由后端提供时注入 `window.KANACHO_BACKEND = true;` |
+| `css/style.css` | 全站样式、主题变量、暗色模式、响应式与描红 / 助教 / 课程 / 排行榜标签 / 好友与班级 / 课程管理 / 验证码 / 管理员用户 / 学习报告趋势图与模式条等组件样式 |
+| `server.py` | 旧版标准库本地服务器：静态托管 + `/api/chat` 代理（默认 8765；无限频与登录识别） |
+| `backend/*` | FastAPI 应用（含好友 / 班级 / 在线课时 / 管理员课程管理与用户重置 / 验证码与限频 / 登录失败锁定 / 学习报告 / PWA 静态托管）、配置（含 `ADMIN_USERNAMES` 与防刷变量）、数据库、安全工具（用户名 / 密码强度校验）、初始化脚本与 `lessons.py` 课时校验 / 合并模块 |
+| `manifest.webmanifest` | PWA 应用清单：名称、语言、`start_url: ./index.html`、`scope: ./`、`display: standalone`、主题色与 3 个本地图标（192 / 512 / maskable 512） |
+| `sw.js` | Service Worker：`CACHE_PREFIX = 'kanacho-static-'`、`CACHE_VERSION = 'v1.6.0'`，预缓存 15 个核心静态资源、清理旧缓存、导航 network-first 回退首页、静态 cache-first，跳过 API 与凭据请求 |
+| `icons/` | 本地 PNG 图标：`icon-192.png`、`icon-512.png`、`icon-maskable-512.png`、`apple-touch-icon.png` |
 
-`window.KanaApp` 还向测试暴露纯函数 / 调试接口：`normalizeRomajiAnswer`、`normalizeKanaAnswer`、`acceptedRomajiFor`、`checkDictationAnswer`、`getConfusableHint`、`shortAnalysis`、`lessonIds`、`buildWords`、`getSrsDueCount`、`getTutorContext`、`getThemeMode`、`traceInfo` 等。`window.KanaCloud` 暴露 `getState` 与 `normalizeServerUrl`。
+`window.KanaApp` 还向测试暴露纯函数 / 调试接口：`normalizeRomajiAnswer`、`normalizeKanaAnswer`、`acceptedRomajiFor`、`checkDictationAnswer`、`getConfusableHint`、`shortAnalysis`、`lessonIds`、`buildWords`、`getSrsDueCount`、`getTutorContext`、`getThemeMode`、`getPwaState`、`getReportState`、`traceInfo` 等。`window.KanaCloud` 暴露 `getState`（含 `captcha`、`adminUsers`、`report`、`pwa` 运行态）与 `normalizeServerUrl`。
 
 ### 3.3 localStorage 键与数据结构
 
 #### 1）`kanacho:v1`：学习进度与偏好
 
-由 `defaultStore()`、`loadStore(rawOverride?)`、`saveStore()` 管理。读取时对字段做类型校验、白名单过滤与夹取（如 `wrong` 仅保留有效假名 id、`records` 最多 300 条、`recent` 每键最多 80、`goal.days` 最多 400 天、`stats.correct ≤ total`、`byMode` 正确数不超过答题数等）；`loadStore` 可接收 JSON 字符串用于云端恢复；写 `localStorage` 失败时给出提示。结构如下：
+由 `defaultStore()`、`loadStore(rawOverride?)`、`saveStore()` 管理。读取时对字段做类型校验、白名单过滤与夹取（如 `wrong` 仅保留有效假名 id、`records` 最多 300 条、`recent` 每键最多 80、`goal.days` 最多 400 天、`stats.correct ≤ total`、`byMode` 正确数不超过答题数等）；`loadStore` 可接收 JSON 字符串用于云端恢复；写 `localStorage` 失败时给出提示。v1.6.0 的学习报告直接基于本键的 `records` / `stats` / `goal` / `known` / `course` 计算，没有新增持久化字段；验证码、管理员用户列表与临时密码、学习报告云端结果和 PWA 注册状态均为运行时内存态，不写入 `localStorage`。结构如下：
 
 ```json
 {
@@ -373,7 +403,7 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 }
 ```
 
-`serverUrl` 为空表示同源；非空时经 `normalizeServerUrl` 校验（不允许 `//` 前缀与空白，支持 `/` 相对路径、`http(s)://`；缺少协议时沿用当前页面的 `http:` / `https:`，页面不是 HTTP(S) 时补 `http://`；仅允许 http / https 协议）。`loadCloud` 在缺 token 或 user 时清空会话相关字段。`cloudRequest` 使用 `AbortController` 设置 15 秒超时，`Authorization: Bearer <token>`；认证请求收到 401 会清除本地会话。
+`serverUrl` 为空表示同源；非空时经 `normalizeServerUrl` 校验（不允许 `//` 前缀与空白，支持 `/` 相对路径、`http(s)://`；缺少协议时沿用当前页面的 `http:` / `https:`，页面不是 HTTP(S) 时补 `http://`；仅允许 http / https 协议）。`loadCloud` 在缺 token 或 user 时清空会话相关字段。`cloudRequest` 使用 `AbortController` 设置 15 秒超时，`Authorization: Bearer <token>`；认证请求收到 401 会清除本地会话。验证码（`app.cloudCaptcha`）、管理员用户与临时密码（`app.adminUsers`）、学习报告（`app.report`）与 PWA 状态（`app.pwa`）均不写入本键或其他 `localStorage` 键；Service Worker 的静态资源缓存保存在浏览器 Cache Storage（`kanacho-static-v1.6.0`），与 `localStorage` 分离，也不包含任何 API 响应、会话令牌或学习数据。
 
 #### 3）`kanacho:tutor:v1`：AI 助教配置与历史
 
@@ -507,22 +537,23 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 
 #### 应用与配置
 
-- `backend/app.py` 定义 `APP_VERSION = "1.5.0"`、`create_app(settings?)` 与模块级 `app = create_app()`；`backend/config.py` 在导入时 `load_dotenv(ROOT_DIR / ".env")`，`Settings.from_env()` 读取全部配置，未写死任何凭据。
-- 环境变量与默认值：`DB_HOST=127.0.0.1`、`DB_PORT=3306`、`DB_USER=kanacho`、`DB_PASSWORD` 空、`DB_NAME=kanacho`、`DB_CONNECT_TIMEOUT=10`；`APP_HOST=127.0.0.1`、`APP_PORT=8000`、`STATIC_DIR` 空（项目根目录）；`CORS_ORIGINS=*`；`SESSION_TTL_DAYS=30`；`SYNC_MAX_BYTES=524288`；`SCORE_RATE_LIMIT=20`、`SCORE_RATE_WINDOW=60`；`AI_BASE_URL=https://api.openai.com/v1`、`AI_API_KEY` 空、`AI_TIMEOUT=45`；`ADMIN_USERNAMES` 空（英文逗号分隔，解析为去重 tuple，忽略大小写匹配）。`backend/lessons.py` 负责课时 JSON 校验（`normalize_lesson_payload`）、静态课时读取（`load_static_course` / `static_lessons`）与静态 + 在线合并（`merge_lessons`，静态来源 `static`、在线来源 `online`，同 ID 在线优先并按 `order` 排序）。数值类环境变量解析失败或小于下限时回退默认值。
-- 中间件：所有响应补 `X-Content-Type-Options: nosniff`；`/api/` 响应补 `Cache-Control: no-store`；若配置了 CORS 来源则启用 `CORSMiddleware`（方法 `GET/POST/PUT/DELETE/OPTIONS`，请求头 `Authorization/Content-Type`，`allow_credentials=False`，`max_age=600`）。
+- `backend/app.py` 定义 `APP_VERSION = "1.6.0"`、`create_app(settings?)` 与模块级 `app = create_app()`；`backend/config.py` 在导入时 `load_dotenv(ROOT_DIR / ".env")`，`Settings.from_env()` 读取全部配置，未写死任何凭据。
+- 环境变量与默认值：`DB_HOST=127.0.0.1`、`DB_PORT=3306`、`DB_USER=kanacho`、`DB_PASSWORD` 空、`DB_NAME=kanacho`、`DB_CONNECT_TIMEOUT=10`；`APP_HOST=127.0.0.1`、`APP_PORT=8000`、`STATIC_DIR` 空（项目根目录）；`CORS_ORIGINS=*`；`SESSION_TTL_DAYS=30`；`SYNC_MAX_BYTES=524288`；`SCORE_RATE_LIMIT=20`、`SCORE_RATE_WINDOW=60`；v1.6.0 防刷变量 `AUTH_RATE_WINDOW=60`、`REGISTER_RATE_LIMIT=10`、`LOGIN_RATE_LIMIT=20`、`LOGIN_FAILURE_LIMIT=5`、`LOGIN_FAILURE_WINDOW=300`、`CAPTCHA_TTL=300`（下限 30）、`CHAT_RATE_LIMIT=30`、`CHAT_RATE_WINDOW=60`；`AI_BASE_URL=https://api.openai.com/v1`、`AI_API_KEY` 空、`AI_TIMEOUT=45`；`ADMIN_USERNAMES` 空（英文逗号分隔，解析为去重 tuple，忽略大小写匹配）。`backend/lessons.py` 负责课时 JSON 校验（`normalize_lesson_payload`）、静态课时读取（`load_static_course` / `static_lessons`）与静态 + 在线合并（`merge_lessons`，静态来源 `static`、在线来源 `online`，同 ID 在线优先并按 `order` 排序）。数值类环境变量解析失败或小于下限时回退默认值。
+- 中间件：所有响应补 `X-Content-Type-Options: nosniff`；`/api/` 响应补 `Cache-Control: no-store`；若配置了 CORS 来源则启用 `CORSMiddleware`（方法 `GET/POST/PUT/DELETE/OPTIONS`，请求头 `Authorization/Content-Type/X-Kanacho-Token`，`allow_credentials=False`，`max_age=600`）。
 - 错误处理：自定义 `ApiError`、Pydantic 校验错误（422 `validation_error`）、Starlette 404/405（`http_error`，中文提示）、PyMySQL 异常（503 `database_unavailable`）、未捕获异常（500 `internal_error`），统一格式 `{"error":{"message":"中文提示","code":"..."}}`。
-- 静态托管：仅 `GET /` 与 `/index.html`（`Cache-Control: no-cache`，在 `<head>` 前注入 `<script>window.KANACHO_BACKEND = true;</script>` 供前端判断后端可用并请求公开课时）、`/favicon.svg`、挂载 `/css` 与 `/js`（若目录存在）；`/api/docs` 与 `/api/openapi.json` 提供 OpenAPI，`redoc_url=None`。`.env`、`backend/`、`tests/`、`content/`、`tools/`、`deploy/`、`docs/` 等不会被静态暴露。
+- 静态托管：仅 `GET /` 与 `/index.html`（`Cache-Control: no-cache`，在 `<head>` 前注入 `<script>window.KANACHO_BACKEND = true;</script>` 供前端判断后端可用并请求公开课时）、`/favicon.svg`、`GET /manifest.webmanifest`（`application/manifest+json`、`Cache-Control: no-cache`）、`GET /sw.js`（`application/javascript; charset=utf-8`、`Cache-Control: no-cache`、`Service-Worker-Allowed: /`）、挂载 `/css`、`/js` 与 `/icons`（若目录存在；`STATIC_SUBDIRS = ("css", "js", "icons")`）；`/api/docs` 与 `/api/openapi.json` 提供 OpenAPI，`redoc_url=None`。`.env`、`backend/`、`tests/`、`content/`、`tools/`、`deploy/`、`docs/` 等不会被静态暴露。
 
 #### 路由一览
 
 | 方法与路径 | 鉴权 | 行为摘要 |
 | --- | --- | --- |
-| `GET /api/health` | 否 | 执行 `SELECT 1`，返回 `{"ok":true,"version":"1.5.0","database":"ok"}`；数据库异常走 503（`database: "unavailable"`） |
-| `POST /api/auth/register` | 否 | 校验用户名（2–20 位中文 / 字母 / 数字 / `_` / `-`）与密码（6–128 位）；重名 409 `username_taken`；按 `ADMIN_USERNAMES` 写入 `is_admin`；创建用户并登录，201 返回 `token`、`user`（含 `isAdmin`）、`expiresAt` |
-| `POST /api/auth/login` | 否 | 校验用户名与密码，删除该用户过期会话后创建新会话；失败 401 `invalid_credentials`；用户名命中 `ADMIN_USERNAMES` 且尚未标记时更新 `is_admin = 1` |
+| `GET /api/health` | 否 | 执行 `SELECT 1`，返回 `{"ok":true,"version":"1.6.0","database":"ok"}`；数据库异常走 503（`database: "unavailable"`） |
+| `GET /api/auth/captcha` | 否 | 生成一次性算术验证码，返回 `{captchaId, question, expiresIn, expiresAt}`；验证码存后端进程内存，默认 300 秒过期，错误答案同样作废 |
+| `POST /api/auth/register` | 否 | 请求体 `{username, password, captchaId?, captchaAnswer?}`；依次执行按 IP 限频（429 `rate_limited`）→ 校验用户名（2–20 位中文 / 字母 / 数字 / `_` / `-`）与密码（6–128 位、禁重复字符与常见弱密码，400 `invalid_input`）→ 消费验证码（缺失 / 过期 / 错误 / 复用一律 400 `captcha_invalid`）→ 查重（重名 409 `username_taken`）；按 `ADMIN_USERNAMES` 写入 `is_admin`；创建用户并登录，201 返回 `token`、`user`（含 `isAdmin`）、`expiresAt` |
+| `POST /api/auth/login` | 否 | 请求体同上；依次执行按 IP 限频（429 `rate_limited`）→ 空值 / 超长校验 → 登录失败锁定检查（同一用户名 + IP 失败达上限返回 429 `too_many_attempts`）→ 消费验证码（400 `captcha_invalid`）→ 校验用户名与密码；失败 401 `invalid_credentials` 并记录失败次数，成功清除失败记录；删除该用户过期会话后创建新会话；用户名命中 `ADMIN_USERNAMES` 且尚未标记时更新 `is_admin = 1` |
 | `POST /api/auth/logout` | 是 | 删除当前会话，返回 `{"ok":true}` |
 | `GET /api/auth/me` | 是 | 返回 `{"user": {id, username, createdAt, isAdmin}}` |
-| `POST /api/auth/change-password` | 是 | 请求体 `{"oldPassword","newPassword"}`；旧密码错 400 `invalid_old_password`；新旧相同 400 `password_unchanged`；新密码规则同注册；成功后删除同用户其他会话（保留当前） |
+| `POST /api/auth/change-password` | 是 | 请求体 `{"oldPassword","newPassword"}`；旧密码错 400 `invalid_old_password`；新旧相同 400 `password_unchanged`；新密码规则同注册（长度、重复字符、常见弱密码，400 `invalid_input`）；成功后删除同用户其他会话（保留当前） |
 | `DELETE /api/account` | 是 | 依次删除该用户的 `practice_records`、`sync_data`、`sessions`、`users` 记录，事务提交；`users` 外键级联清理 `friendships`、作为创建者的 `classes`（及其 `class_members`）与剩余 `class_members` 记录 |
 | `GET /api/sync` | 是 | 无数据返回 `{data:null, updatedAt:null, bytes:0, version:0, maxBytes}`；有数据解析 JSON 返回；损坏 500 `sync_corrupted` |
 | `PUT /api/sync` | 是 | 保存整份快照；支持包装体 `{data, baseVersion?, baseUpdatedAt?}` 或兼容旧版直接提交快照对象；返回 `{ok, updatedAt, bytes, version, maxBytes}` |
@@ -544,7 +575,10 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 | `POST /api/admin/lessons` | 管理员 | 校验并创建在线课时（可省略 `id` 自动生成 `lesson-<hex>`），冲突 409 `lesson_exists`，校验失败 400 `invalid_lesson`；201 返回 `{ok, lesson}` |
 | `PUT /api/admin/lessons/{lesson_id}` | 管理员 | 校验并覆盖在线课时，不存在 404 `lesson_not_found`；返回 `{ok, lesson}` |
 | `DELETE /api/admin/lessons/{lesson_id}` | 管理员 | 删除在线课时，不存在 404 `lesson_not_found`；返回 `{ok:true}` |
-| `POST /api/chat` | 否 | OpenAI 兼容代理，可选 `?base=` 覆盖上游；校验后转发；其他方法返回 405 `method_not_allowed`（`Allow: POST`） |
+| `GET /api/admin/users` | 管理员 | 返回 `{count, users:[{id, username, createdAt, isAdmin, practiceCount, lastPracticeAt}]}`（按 id 升序，含管理员标记、练习次数与最近练习时间）；普通用户 403 `admin_required`、未登录 401 |
+| `POST /api/admin/users/{user_id}/reset-password` | 管理员 | 生成 `Kana-` + 10 位随机临时密码并更新目标密码哈希、删除目标全部会话；禁止重置自己 400 `cannot_reset_self`、用户不存在 404 `user_not_found`；返回 `{ok, temporaryPassword, user, message}` |
+| `GET /api/reports/summary` | 是 | 聚合当前用户练习记录：`{ok, generatedAt, totals:{sessions, timeMs, accuracy, bestAccuracy}, week:{days:7, activeDays, sessions, timeMs, accuracy}, byMode:[{mode, sessions, timeMs, accuracy}], days:[{date, sessions, timeMs, accuracy}]}`；按 UTC 今日往前 6 天统计每日趋势，`totals` / `byMode` 为全量 |
+| `POST /api/chat` | 否 | OpenAI 兼容代理，可选 `?base=` 覆盖上游；校验请求体后按有效 `X-Kanacho-Token` 会话用户（`user:<id>`）或客户端 IP（`ip:<ip>`）限频（默认 60 秒 30 次，429 `rate_limited` + `Retry-After` + 中文提示），超限不转发；`Authorization` 仍用于上游 API Key；其他方法返回 405 `method_not_allowed`（`Allow: POST`） |
 | `GET /api/docs`、`/api/openapi.json` | 否 | FastAPI 自动生成的接口文档与 schema |
 
 #### 数据库表结构
@@ -562,14 +596,18 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 | `class_members` | `class_id` / `user_id` 复合主键，双外键分别 → `classes.id` / `users.id` `ON DELETE CASCADE`；`joined_at`；索引 `idx_class_members_user(user_id)` |
 | `lessons` | `id VARCHAR(64) ascii_bin PK`；`sort_order INT UNSIGNED DEFAULT 1`；`title VARCHAR(200)`；`lesson_date VARCHAR(10)`；`tags JSON`；`summary TEXT`；`blocks JSON`；`published TINYINT(1) DEFAULT 0`；`created_at`、`updated_at`；索引 `(published, sort_order)`、`(updated_at)` |
 
-`backend/db.py:init_database(settings)` 先建库 `CREATE DATABASE IF NOT EXISTS ... CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`，再按 `schema_statements()` 拆分执行 `schema.sql`（去掉以 `--` 开头的注释行后按 `;` 拆分）；随后查询 `information_schema.COLUMNS`：缺少 `sync_data.version` 时执行 `ALTER TABLE sync_data ADD COLUMN version INT UNSIGNED NOT NULL DEFAULT 1 AFTER payload_bytes`，缺少 `users.is_admin` 时执行 `ALTER TABLE users ADD COLUMN is_admin TINYINT(1) NOT NULL DEFAULT 0 AFTER password_hash`；若配置了 `ADMIN_USERNAMES` 则把匹配用户名的 `is_admin` 置 1。`backend/init_db.py` 是命令行入口。
+`backend/db.py:init_database(settings)` 先建库 `CREATE DATABASE IF NOT EXISTS ... CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`，再按 `schema_statements()` 拆分执行 `schema.sql`（去掉以 `--` 开头的注释行后按 `;` 拆分）；随后查询 `information_schema.COLUMNS`：缺少 `sync_data.version` 时执行 `ALTER TABLE sync_data ADD COLUMN version INT UNSIGNED NOT NULL DEFAULT 1 AFTER payload_bytes`，缺少 `users.is_admin` 时执行 `ALTER TABLE users ADD COLUMN is_admin TINYINT(1) NOT NULL DEFAULT 0 AFTER password_hash`；若配置了 `ADMIN_USERNAMES` 则把匹配用户名的 `is_admin` 置 1。`backend/init_db.py` 是命令行入口。v1.6.0 不新增表或列（仍为以上 8 张表），所有新功能状态（验证码、限频、登录失败、报告聚合）均不落库，仅报告基于现有 `practice_records` 聚合。
 
 ### 3.11 鉴权机制
 
-- 密码：`backend/security.py` 使用 PBKDF2-HMAC-SHA256、`PBKDF2_ITERATIONS = 260_000`、16 字节 `secrets.token_bytes` 随机盐，存储格式 `pbkdf2_sha256$260000$<salt_hex>$<digest_hex>`；校验时解析迭代次数与盐（限制迭代次数 ≤ 2,000,000、盐 ≥ 8 字节）并用 `hmac.compare_digest` 比较。用户名正则 `^[A-Za-z0-9_\-\u4e00-\u9fff]{2,20}$`；密码长度 6–128。
+- 密码：`backend/security.py` 使用 PBKDF2-HMAC-SHA256、`PBKDF2_ITERATIONS = 260_000`、16 字节 `secrets.token_bytes` 随机盐，存储格式 `pbkdf2_sha256$260000$<salt_hex>$<digest_hex>`；校验时解析迭代次数与盐（限制迭代次数 ≤ 2,000,000、盐 ≥ 8 字节）并用 `hmac.compare_digest` 比较。用户名正则 `^[A-Za-z0-9_\-\u4e00-\u9fff]{2,20}$`；密码长度 6–128，且 v1.6.0 起 `validate_password` 拒绝全部字符相同的重复密码（「密码过于简单，请不要使用重复字符。」）与 `COMMON_WEAK_PASSWORDS` 中的常见弱密码（去首尾空白并转小写匹配，如 `123456`、`password`、`qwerty`、`1q2w3e4r` 等，提示「密码过于简单，请避免使用常见弱密码。」）；注册与修改密码均执行该规则，失败返回 400 `invalid_input`。
 - 会话：登录 / 注册调用 `_create_session` 生成 `secrets.token_urlsafe(32)` 令牌，TTL 为 `SESSION_TTL_DAYS` 天（固定过期，不滑动续期）；数据库 `sessions.token_hash` 只保存令牌的 SHA-256 hex。`require_user(request)` 从 `Authorization: Bearer <token>` 读取（缺失或 token > 256 返回 401），按摘要 join `sessions/users` 且要求 `expires_at > UTC_TIMESTAMP()`，返回 `sessionId`、用户信息与 `tokenDigest`。
 - 登出删除当前会话；修改密码保留当前会话、删除该用户其他会话；注销账号手工级联清理 `practice_records` / `sync_data` / `sessions` / `users`，并由外键级联删除好友关系、创建者班级与班级成员关系。登录成功会清理该用户的过期会话。数据库时间统一按 UTC（连接会话时区 `+00:00`，`utcnow()` 生成、`iso_utc()` 序列化）。
 - 管理员：`require_admin(request)` 复用 `require_user` 并检查 `isAdmin`，非管理员返回 403 `admin_required`（未登录先返回 401 `unauthorized`）；`isAdmin` 来自数据库 `users.is_admin` 或当前 `ADMIN_USERNAMES` 配置（忽略大小写匹配），配置命中时 `_user_json` 同步返回 `isAdmin: true`；`init_db.py` 与登录流程会把配置中的用户名在数据库中标记为管理员（不自动取消既有标记）。
+- 算术验证码（v1.6.0）：`GET /api/auth/captcha` 调用 `issue_captcha`，随机生成 2–9 的加减法（减法保证结果非负），`captchaId = secrets.token_urlsafe(18)`，TTL 为 `CAPTCHA_TTL`（默认 300 秒，下限 30），`question` 形如 `5 + 3 = ?`，返回 `captchaId`、`question`、`expiresIn`、`expiresAt`。验证码保存在 `app.state.captcha_items`（`threading.Lock` 保护的进程内字典），签发时清理过期项并在超过 2000 项时淘汰最旧 500 项。`_consume_captcha` 先按 `captchaId` 执行 `pop`（一次性消费，错误答案、过期或缺失都不会保留可用验证码），ID 长度 > 64 或答案长度 > 16 返回 400 `captcha_invalid`（「验证码不正确，请刷新后重试。」）；不存在或已过期返回 400 `captcha_invalid`（「验证码已失效，请刷新后重试。」）；答案为空或不匹配（`secrets.compare_digest`）返回 400 `captcha_invalid`（「验证码不正确，请重新输入。」）。注册与登录提交体 `CredentialsBody` 均含 `captchaId`、`captchaAnswer`（默认空字符串，因此缺少验证码会被拒绝）。
+- 注册 / 登录限频（v1.6.0）：`_check_rate_limit` 在 `app.state.rate_events`（`threading.Lock` 保护）按 `bucket:key` 维护 `time.monotonic()` 滑动窗口；`_client_ip` 优先取 `X-Real-IP`，其次取 `X-Forwarded-For` 首个地址，最后回退 `request.client.host`（截 64 字符）。注册使用 `register:<ip>`（默认 60 秒 10 次，429 `rate_limited`「注册过于频繁，请稍后再试（N 秒）。」），登录使用 `login:<ip>`（默认 60 秒 20 次，429 `rate_limited`「登录尝试过于频繁，请稍后再试（N 秒）。」）；超限响应带 `Retry-After` 秒数。注册顺序为限频 → 用户名 / 密码校验 → 消费验证码 → 数据库查重与写入；登录顺序为限频 → 空值 / 超长校验 → 登录失败锁定检查 → 消费验证码 → 数据库校验密码。验证码缺失或错误同样消费（错误后前端自动刷新）。
+- 登录失败锁定（v1.6.0）：`_login_failure_key` 为 `username.casefold() + "|" + _client_ip`；`app.state.login_failures` 记录窗口内失败时间，默认 `LOGIN_FAILURE_WINDOW=300` 秒内最多 `LOGIN_FAILURE_LIMIT=5` 次失败。达到上限后 `_check_login_failures` 返回 429 `too_many_attempts`、`Retry-After` 与「登录失败次数过多，请稍后再试（N 秒）。」；密码或用户不存在时 `_record_login_failure` 记录并仍返回 401 `invalid_credentials`，成功登录调用 `_clear_login_failures` 清除该键记录。限频、验证码、失败锁定均保存在单进程内存中，进程重启清零，多 worker 各自计数（已知限制，生产需配合 Nginx 转发真实 IP 并可按需加反向代理限流）。
+- 管理员重置密码（v1.6.0）：`POST /api/admin/users/{user_id}/reset-password` 校验 `require_admin`；`user_id <= 0` 或数据库不存在返回 404 `user_not_found`，重置自己返回 400 `cannot_reset_self`（「不能在后台重置自己的密码，请使用修改密码功能。」）。`_generate_temp_password` 从 `TEMP_PASSWORD_ALPHABET`（去除易混字符的字母数字）生成 10 位随机串并加 `Kana-` 前缀（共 15 字符），`hash_password` 后事务中 `SELECT ... FOR UPDATE` 锁定目标用户、更新 `password_hash` 并执行 `DELETE FROM sessions WHERE user_id = %s` 删除目标全部会话，提交后返回 `temporaryPassword`、`user` 与中文提示；目标旧 token 与旧密码立即失效，临时密码规则符合长度但后端不强制标记「需修改」，前端提示管理员转告用户登录后及时修改。`GET /api/admin/users` 返回用户列表（`LEFT JOIN practice_records` 统计练习次数与最近练习时间，按 id 升序）。
 
 ### 3.12 云同步与版本冲突
 
@@ -612,27 +650,31 @@ python3 backend/app.py                    # 读取根目录 .env，默认监听 
 - 转发体：`{model, messages}`，可选 `temperature`（数值且非 bool，夹取 0–2）与 `max_tokens`（正整数且非 bool，最大 4096）。
 - API Key：优先请求头 `Authorization: Bearer ...`，否则使用服务端 `settings.ai_api_key`（来自 `.env` 的 `AI_API_KEY`）；使用 `urllib.request` POST，超时 `AI_TIMEOUT`，读取上游响应最多 `MAX_UPSTREAM_RESPONSE = 2_000_000` 字节；响应 Content-Type 不含 `json` 时改为 `application/json`。
 - 错误：上游 `HTTPError` 若错误体是 JSON 对象则按原状态码与 JSON 原样透传；其他上游错误由 `_ChatProxyError` 映射 502（连接失败）/ 504（超时）等 `proxy_error`；上游错误体最多读取 `MAX_UPSTREAM_ERROR_BODY = 65_536` 字节。
-- 该代理无需登录（与旧 `server.py` 协议兼容），生产环境应配合反向代理限流与访问控制；除 `POST` 外的方法统一返回 405 与 `Allow: POST`。
+- 限频（v1.6.0）：完成请求体校验后、转发上游前，`_chat_user_from_request` 读取 `X-Kanacho-Token` 并在数据库校验该 token 是否为未过期会话；有效时按 `user:<id>` 计数，否则（匿名、令牌无效或数据库异常）按 `ip:<ip>` 使用 `_client_ip` 计数。`_check_rate_limit` 使用 `chat` bucket，默认 `CHAT_RATE_LIMIT=30` 次 / `CHAT_RATE_WINDOW=60` 秒，超限返回 429 `rate_limited`、`Retry-After` 与「AI 请求过于频繁，请稍后再试（N 秒）。」。`X-Kanacho-Token` 仅用于识别本站登录用户，不占用 `Authorization` 请求头（后者仍用于上游模型 API Key），也不替代上游鉴权。
+- 前端 `js/tutor.js` 的 `isSameOriginChatProxy` 仅在请求目标为同源 `/api/chat`（相对路径或同源绝对地址）时附带 `X-Kanacho-Token`（读取 `kanacho:cloud:v1` 的 token）；跨域自定义 Base URL 不发送本站令牌。
+- 该代理本身不要求登录（与旧 `server.py` 协议兼容），但 v1.6.0 起默认受上述按用户 / IP 限频保护，生产环境仍建议配合反向代理限流与访问控制；除 `POST` 外的方法统一返回 405 与 `Allow: POST`。
 
 **旧版 `server.py`**
 
 - 仅使用 Python 标准库 `http.server.ThreadingHTTPServer` 与 `SimpleHTTPRequestHandler`，静态托管当前目录并处理 `/api/chat`。
 - 命令行参数：`--host`（默认 127.0.0.1）、`--port`（默认 8765）、`--base-url`（默认环境 `AI_BASE_URL` / `OPENAI_BASE_URL` / `https://api.openai.com/v1`）、`--api-key`（默认环境 `AI_API_KEY`）、`--timeout`；`/api/chat?base=...` 可覆盖上游，同样支持 Bearer 请求头优先取 Key。
-- GET `/api/chat` 返回 405（提示使用 POST），未知 `/api/*` 路径 POST 返回 404；不提供账号、同步与排行榜接口。
+- GET `/api/chat` 返回 405（提示使用 POST），未知 `/api/*` 路径 POST 返回 404；不提供账号、同步、排行榜、验证码或限频接口。
 
 ### 3.15 测试体系与运行方法
 
 #### 前端回归：`tests/smoke.py`
 
-- 使用 Python Playwright 驱动 `/usr/bin/chromium` headless（`--no-sandbox --disable-dev-shm-usage`），默认访问 `http://127.0.0.1:8765/index.html`；共 49 个测试段，覆盖：
+- 使用 Python Playwright 驱动 `/usr/bin/chromium` headless（`--no-sandbox --disable-dev-shm-usage`），默认访问 `http://127.0.0.1:8765/index.html`；共 53 个测试段，覆盖：
   - 数据模型、五十音图、假名弹窗、打码自测、跟读评分纯函数、跟读录音与降级；
   - 练习设置、全部练习模式、输入默写（异体 / 归一化 / 错题本 / 排行榜）、闪卡与复习队列、假名拼合、单行微课、提示音、学习记录与重置、本地排行榜；
   - AI 助教离线答疑 / 上下文 / 页面框选与高亮 / 模拟模型接口 / Prompt API / 引用注入 / 本地代理 `server.py` / 语音输入朗读与连续对话 / 降级 / Gemini Live 模块与面板 / 移动端框选；
   - 云端账号与全站榜（模拟 API：注册登录、上传恢复、自动提交成绩、401 清会话、XSS 转义）、云端账号管理（改密校验、版本递增、409 冲突取消 / 确认覆盖、二次确认注销）、每日目标与 SRS、描红、主题与暗色模式、移动端 390px / 360px 与云端移动端；
   - 课程与课时（目录 / 筛选 / 搜索 / 全部块渲染 / 例句朗读 / 框选引用 / 词汇加入 SRS 与自评 / 小测解析结果 / 学完与上一课下一课 / 持久化）、课程移动端、`file://` 打开、零外部依赖扫描；
   - v1.5.0 新增：好友与班级（模拟 API：用户名搜索与关系标记、发送 / 收到 / 同意 / 拒绝申请、好友列表与删除、创建班级与邀请码复制、按码加入 / 切换 / 退出 / 解散、排行榜四标签「个人 / 全站 / 好友 / 班级」与班级榜切换、未登录不请求且显示登录提示、XSS 转义、移动端 360 / 390 无横向溢出）；在线课时与管理员课程管理（`KANACHO_BACKEND` 时加载 `/api/lessons` 并与静态课时合并标注来源、无标记时不请求、管理员表单五种 block 增删改与草稿 / 发布、静态课时只读、普通用户无入口且接口 403）；学习数据导出 / 导入（导出 JSON 仅含 `kanacho:v1` 不含云端 token / AI API Key、非法 JSON / 缺字段提示、取消覆盖不变、确认覆盖后恢复统计与偏好且保留云端登录状态）。
+  - v1.6.0 新增：安全验证与忘记密码界面（未交互不请求验证码、聚焦输入框自动获取、点击题面 / 换一题刷新、失败中文提示与重试、错误 / 限频后清空答案并自动换新题、注册登录提交 `captchaId`/`captchaAnswer`、忘记密码提示联系管理员且不接邮箱）；管理员用户列表与重置密码（模拟 API 加载用户、二次确认、取消不请求、临时密码展示与复制、重置后旧会话 / 旧密码失效、禁用重置自己、普通用户无入口）；学习报告（本地 7 天统计、7 列趋势、按模式统计、掌握进度、快捷跳转、未登录不发请求、登录后云端合并与刷新、失败回退本地、390 / 360 无横向溢出）；PWA（manifest 与图标声明、localhost 注册成功、Service Worker 激活与 `kanacho-static-v1.6.0` 缓存包含核心资源且不含 `/api/`、`file://` 不注册无报错）；`test_offline_assets` 扫描扩展至 manifest / sw / 图标且禁止 `http://` / `https://` 外链；`file://` 打开连同 PWA 降级一起验证无报错。
 - v1.4.0 运行结果：46 个测试段，3,260 条断言，0 失败。
 - v1.5.0 运行结果：49 个测试段，3,581 条断言，0 失败。
+- v1.6.0 运行结果：53 个测试段，3,845 条断言，0 失败。
 
 ```bash
 # 终端 1：在仓库根目录启动静态服务器
@@ -647,13 +689,14 @@ python3 tests/smoke.py
 #### 后端测试：`tests/test_backend.py`
 
 - 脚本启动时设置 `os.environ["DB_NAME"] = os.environ.get("TEST_DB_NAME") or "kanacho_test"`，使用 FastAPI `TestClient` + 真实 MariaDB / MySQL；测试组包括：
-  - 安全工具纯函数（用户名 / 密码 / 哈希 / token）、表结构与静态托管白名单、旧库 `version` 列迁移；
-  - 注册 / 登录 / 登出 / 鉴权、修改密码（旧密码校验、规则、其他会话失效）与注销账号（级联清理）；
+  - 安全工具纯函数（用户名 / 密码 / 哈希 / token / 重复字符与常见弱密码校验）、表结构与静态托管白名单（含 manifest / sw / icons）、旧库 `version` 列迁移；
+  - 注册 / 登录 / 登出 / 鉴权、修改密码（旧密码校验、规则、其他会话失效）与注销账号（级联清理）；v1.6.0 新增验证码签发 / 过期 / 错误 / 复用 / 缺失校验、注册与登录限频、登录失败锁定与成功清除、`/api/chat` 限频；
+  - 管理员用户列表与重置密码（权限、临时密码格式 `Kana-` + 10 位、旧 token / 旧密码失效、禁止重置自己、用户不存在 404）与学习报告汇总（未登录 401、空数据、多模式 / 多天聚合、用户隔离）；PWA 静态路由（manifest / sw 状态码、Content-Type、`Cache-Control: no-cache`、`Service-Worker-Allowed: /`）与图标访问；
   - 参数校验与中文错误、云同步往返 / 用户隔离 / 大小上限 / `version` 递增 / `baseVersion` 与 `baseUpdatedAt` 冲突；
   - 成绩提交校验（模式 / 正确率 / 最短用时）与 429 限频 `Retry-After`、排行榜每用户最佳 / 并列 / 模式过滤 / Top 20、排行榜 `scope=global|friends|class` 与班级成员 / 登录鉴权校验；
   - 好友与班级：用户名搜索与 `relation`、好友申请重复 / 自己 / 不存在错误码、收发列表、同意 / 拒绝 / 删除与越权检查、创建班级唯一邀请码、按码加入幂等、退出与创建者解散；
   - 在线课时与管理员：公开 `GET /api/lessons` 合并结果与 `sources`、`ADMIN_USERNAMES` 写 `users.is_admin` 与登录同步、`/api/admin/lessons` CRUD / 校验 / 草稿发布 / 404 / 409、普通用户 403 `admin_required`、未登录 401、首页注入 `KANACHO_BACKEND`；
-  - `/api/chat` 模拟上游（`MockAIHandler`）成功、错误透传、超时 / 连接失败分支，以及数据库不可用 503、健康检查版本 `1.5.0` 与 `database` 状态。
+  - `/api/chat` 模拟上游（`MockAIHandler`）成功、错误透传、超时 / 连接失败分支，以及数据库不可用 503、健康检查版本 `1.6.0` 与 `database` 状态。
 - 连不上数据库时默认打印 `SKIP` 并只跑安全纯函数后以 0 退出；设置 `KANACHO_REQUIRE_DB=1` 后连库失败会失败退出。测试数据库账号需具备测试库建库 / 建表权限。
 
 ```bash
@@ -663,6 +706,7 @@ DB_HOST=127.0.0.1 DB_PORT=3306 DB_USER=kanacho DB_PASSWORD='你的测试库密�
 
 - v1.4.0 运行结果：587 条断言，0 失败（真实 MariaDB）。
 - v1.5.0 运行结果：902 条断言，0 失败（真实 MariaDB）。
+- v1.6.0 运行结果：1,112 条断言，0 失败（真实 MariaDB）。
 
 #### 真实前后端端到端：`tests/test_e2e_backend.py`
 
@@ -671,6 +715,7 @@ DB_HOST=127.0.0.1 DB_PORT=3306 DB_USER=kanacho DB_PASSWORD='你的测试库密�
   - 注册 / 登录 / 普通账号与管理员（`ADMIN_USERNAMES` 配置账号登录后 `isAdmin`）；管理员进入「课程管理」创建 / 编辑 / 删除在线课时（草稿与发布），普通用户不可见入口且直接调用管理接口返回 403；
   - 好友搜索 / 申请 / 接受 / 好友榜、创建班级 / 邀请码加入 / 班级榜 / 退出或解散、四标签排行榜切换；
   - 学习数据导出文件内容不含云端 token / AI API Key，导入覆盖确认与恢复；
+  - v1.6.0 新增：验证码获取与注册 / 登录提交（缺少 / 错误 / 复用验证码 400 `captcha_invalid`、弱密码 400 中文提示）；登录失败 5 次后正确密码也被 429 `too_many_attempts` 锁定；`/api/chat` 匿名与登录用户分别按 IP / 用户限频（第 3 次 429、不同用户 / 新 IP 独立、无效令牌降级 IP、`X-Forwarded-For` 生效）；管理员用户列表与重置密码（临时密码格式、旧 token / 旧密码 401、新临时密码可登录并看到用户原有成绩）；学习报告页面（云端汇总与本地合并、匿名仅本地不发请求）；PWA（Service Worker ready / active、缓存 `kanacho-static-v1.6.0` 含核心资源且无 `/api/`、manifest 与图标可达且无外链、`sw.js` no-cache / `Service-Worker-Allowed`）；
   - 全程无 console error、无未捕获异常、无失败请求。
 
 ```bash
@@ -679,6 +724,7 @@ DB_HOST=127.0.0.1 DB_PORT=3306 DB_USER=kanacho DB_PASSWORD='你的测试库密�
 ```
 
 - v1.5.0 运行结果：148 条断言，0 失败（真实 MariaDB + Uvicorn + Playwright）。
+- v1.6.0 运行结果：292 条断言，0 失败（真实 MariaDB + Uvicorn + Playwright）。
 
 #### 内容与静态检查
 
@@ -687,7 +733,7 @@ python3 tools/validate_content.py
 python3 tools/build_content.py --check
 ```
 
-v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测题`，内容块类型 `text / examples / vocab / pitfalls / quiz`，`js/content.js` 已同步。
+v1.6.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测题`，内容块类型 `text / examples / vocab / pitfalls / quiz`，`js/content.js` 已同步。
 
 ### 3.16 好友与班级（v1.5.0）
 
@@ -702,28 +748,58 @@ v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测�
 - `exportLearningData()` 构造 `{format: "kanacho-learning-backup", version: 1, exportedAt, data: store}`，用 `Blob` + `URL.createObjectURL` 触发下载，文件名 `kanacho-backup-YYYYMMDD-HHMMSS.json`（本地时间），延时释放对象 URL；`store` 只来自 `kanacho:v1`，不读取 `kanacho:cloud:v1`（云端会话 / token）或 `kanacho:tutor:v1`（AI 设置 / API Key）。
 - `handleImportFile(file)` 用 `FileReader` 读取并 `JSON.parse`：解析失败提示「导入文件不是有效的 JSON」；若顶层为对象且 `data` 为普通对象则取 `data`，否则使用顶层对象；必须至少包含一个 `IMPORT_STORE_KEYS` 字段（`stats`、`wrong`、`known`、`mastery`、`reviewQueue`、`lessons`、`records`、`recent`、`goal`、`srs`、`course`、`prefs`），否则提示「不是有效的学习数据文件」；随后 `window.confirm` 二次确认覆盖当前浏览器全部学习数据，取消提示「已取消导入」，确认后 `applyImportedStore(data)`：停止计时器、重置语音 / 练习 / 课程运行态、`loadStore(JSON.stringify(data))` 校验并写回 `localStorage`、重新应用主题并渲染图表 / 目标 / 描红 / 设置 / 记录 / 课程，最后提示「已导入学习数据」；导入不会改动云端登录状态。
 
+### 3.18 安全防刷与账号管理（v1.6.0）
+
+- **前端验证码与忘记密码**：`app.cloudCaptcha` 保存 `id`、`question`、`loading`、`error`、`expiresAt` 运行态；`renderCloudAccount` 在登录 / 注册表单渲染安全验证行（`#cloud-captcha-answer` 输入框、`#cloud-captcha-question` 题面按钮、`#cloud-captcha-refresh` 换一题按钮、`#cloud-captcha-error` 错误区），初始题面为「点击获取验证码」。页面加载、切换视图或未聚焦表单时不会自动请求验证码；`onProgressFocusIn` 仅在聚焦 `#cloud-username`、`#cloud-password` 或 `#cloud-captcha-answer` 且当前无验证码 / 未加载时调用 `ensureCaptcha(false)`；点击题面或「换一题」调用 `ensureCaptcha(true)`。`cloudAuth` 提交前要求已有 `captchaId` 与答案，缺少时提示并刷新；请求体附带 `captchaId`、`captchaAnswer`（注册与登录相同）；成功后 `resetCaptchaState(true)` 清空验证码与答案；失败（包括验证码错误、限频、密码错误等）统一清空答案并自动 `ensureCaptcha(true)` 换新题。验证码请求失败显示中文错误并恢复可重试状态。
+- **忘记密码**：登录表单下方 `#cloud-forgot-password`（「忘记密码？」）带 `aria-expanded` / `aria-controls`，点击切换显示 `#cloud-forgot-hint`：「忘记密码时请联系站点管理员：管理员可在后台重置密码并生成临时密码，不通过邮箱找回；登录后请及时修改密码。」不调用任何邮箱或找回接口。
+- **密码提示**：密码输入框下方提示「注册密码至少 6 位，避免常见弱密码或重复字符。」；错误消息由后端中文返回并显示在 `#cloud-message`。
+- **管理员用户管理（前端）**：`app.adminUsers` 保存 `open`、`loading`、`loaded`、`error`、`items`、`busy`、`busyId`、`message`、`resetResult` 等运行态；仅 `isCloudAdmin()` 时 `renderAdminUsersPanel` 渲染 `#admin-users-panel`，含「加载用户列表 / 刷新用户列表」按钮（`#admin-users-refresh`）、用户条目（用户名、管理员徽标、当前账号徽标、ID、注册时间、练习次数、最近练习）与「重置密码」按钮（`data-admin-reset-password`）。当前账号按钮禁用并显示「当前账号」。`loadAdminUsers` 调用 `GET /api/admin/users`；`adminResetPassword` 先 `window.confirm` 二次确认（提示所有登录会话立即失效），再 `POST /api/admin/users/{id}/reset-password`，成功后展示 `#admin-temp-password` 临时密码与「复制临时密码」按钮（`#admin-copy-password`，`navigator.clipboard.writeText` 失败时回退隐藏 textarea + `execCommand('copy')`，再失败 toast 提示手动复制），并显示中文提示；失败显示错误。登录 / 退出 / 切换账号会重置管理员用户、验证码与报告状态。
+- **后端验证码**：`issue_captcha` 生成随机 2–9 加减法题（减法保证结果非负）、`captchaId = secrets.token_urlsafe(18)`、默认 300 秒 TTL，存 `app.state.captcha_items` 并清理过期 / 超量项；`_consume_captcha` 在注册与登录中调用，先弹出记录再校验（一次性，错误答案同样作废），缺失 / 过期 / 错误 / 超长分别返回 400 `captcha_invalid` 中文消息。验证码保存在单进程内存，不落数据库、不写日志。
+- **后端限频与登录失败锁定**：`_check_rate_limit` 使用 `app.state.rate_events` + `threading.Lock` 的滑动窗口，按 `bucket:key` 计数，超限抛 `ApiError(429, ..., "rate_limited", {"Retry-After": ...})`；注册 key 为 IP、默认 10 次 / 60 秒，登录 key 为 IP、默认 20 次 / 60 秒，`_client_ip` 优先 `X-Real-IP` 再 `X-Forwarded-For` 首项再连接地址。登录失败 `_login_failure_key = username.casefold() + "|" + _client_ip`，`app.state.login_failures` 默认 300 秒内 5 次，超限 429 `too_many_attempts` 与「登录失败次数过多，请稍后再试（N 秒）。」，成功登录清除；错误密码记录失败后仍返回 401 `invalid_credentials`。三者均为单进程内存态，进程重启清零、多 worker 各自计数；Nginx 需转发真实 IP 头。
+- **密码强度**：`validate_password` 要求 6–128 字符，拒绝全部字符相同的重复密码与常见弱密码（`COMMON_WEAK_PASSWORDS`），注册与改密共用；错误消息为中文并通过 400 `invalid_input` 返回。
+- **`/api/chat` 限频**：`js/tutor.js` 对同源 `/api/chat` 附加 `X-Kanacho-Token`；后端 `_chat_user_from_request` 读取该头并查询未过期会话，有效按 `user:<id>`、否则按 `ip:<ip>` 计数（默认 30 次 / 60 秒），429 `rate_limited` + `Retry-After` +「AI 请求过于频繁，请稍后再试（N 秒）。」；`Authorization` 仍用于上游模型 Key，旧 `server.py` 不限频。
+- **管理员重置密码（后端）**：`GET /api/admin/users` 返回 `{count, users}`（含 `id`、`username`、`createdAt`、`isAdmin`、`practiceCount`、`lastPracticeAt`）；`POST /api/admin/users/{id}/reset-password` 仅管理员可调用，禁止重置自己（400 `cannot_reset_self`）、不存在 404 `user_not_found`，在事务内锁定目标用户、写入新密码哈希并删除目标全部会话，返回 `Kana-` + 10 位随机临时密码（来自 `TEMP_PASSWORD_ALPHABET`）与中文说明；普通用户 403 `admin_required`，未登录 401。
+
+### 3.19 学习报告（v1.6.0）
+
+- **入口与视图**：主导航新增 `<button data-view="report">学习报告</button>`，`index.html` 新增 `#view-report` 与 `#report-content`；`switchView('report')` 触发 `renderReport()`。`app.report` 运行态包含 `loading`、`loaded`、`error`、`source`、`cloud`、`local`、`seq`，不写入 `localStorage`。
+- **本地统计 `buildLocalReport`**：以本机自然日生成近 7 天键（`reportLastSevenKeys`：今天往前 6 天）；遍历 `store.records` 累加 `totalTimeMs`、`totalSessions` 兜底与 `byMode`（轮次 / 正确率 / 用时），按 `record.date` 归入 7 天；结合 `store.goal.days` 补足有答题但无轮次记录的日期（`answered` / `correct` 计算正确率并标记活跃）；`weekActiveDays` 为有练习记录或有答题的活跃天数，`weekTimeMs` 为近 7 天记录用时之和；总体正确率优先 `store.stats.correct / stats.total`，否则按记录平均；掌握度为 `known / 208`，同时统计待复习假名 `review`、连续学习 `goalStreak()`、累计印章 `countGoalStamps()`、已完成 / 总课程数、到期复习数 `countSrsDue()`；`byMode` 合并 `store.stats.byMode` 中答题数（课程小测等不写 records 的模式）并按轮次 / 答题数排序。`formatReportDuration` 将毫秒格式化为「N 秒」「N 分 M 秒 / N 分钟」「N 小时 M 分 / N 小时」。
+- **云端合并 `mergeCloudReport`**：未登录或云端无练习记录（`totals.sessions` 为 0）时使用本地数据；有云端数据时以云端 `totals` 覆盖总轮次 / 累计总用时 / 总正确率，`byMode` 替换为云端各模式（用 `categoryLabel` 转显示名），`days` 按日期合并到近 7 天柱状图（云端有记录时取 `max(本地用时, 云端用时)`、采用云端正确率并标记 `fromCloud` / `cloudSessions`，本地其他日期保留），而连续学习、印章、掌握度、待复习、到期复习与课程完成度仍保留本地统计；`source` 置为 `cloud`。
+- **渲染与请求**：`renderReport` 先刷新本地统计；未登录时递增 `seq` 并直接渲染本地报告，**不请求任何 API**；登录后递增 `seq`、显示加载中，调用 `GET /api/reports/summary`（`cloudRequest` 自动带 `Authorization: Bearer`），响应仅在 `seq` 匹配时应用以避免快速切换 / 连续刷新竞态；失败时记录 `error` 并回退本地渲染，同时在 `#report-error` 显示「云端报告加载失败，已显示本地统计：…」；成功清除错误。`reportHTML` 输出页头与刷新按钮 `#report-refresh`、源说明 `#report-source[data-source]`、8 个统计卡（本周学习天数、本周总用时、练习轮次、总正确率、累计总用时、连续学习、累计印章、掌握进度）、7 天正确率趋势柱（`data-report-day` / `sessions` / `accuracy` / `time` 与 `is-active` / `is-cloud` 样式）、按模式进度条与用时、掌握进度条 `#report-mastery-fill`、待复习 / 到期 / 课程 / 连续 / 印章信息和「去练习」「看课程」快捷按钮（`data-report-go`）。
+- **后端聚合 `get_report_summary`**：需登录；以 UTC `utcnow().date()` 为基准计算 `start_dt`（今天往前 6 天零点），查询 `practice_records`：全量 `COUNT(*)`、`SUM(time_ms)`、`ROUND(AVG(accuracy))`、`MAX(accuracy)` 为 `totals`；按 `mode` 分组的轮次 / 用时 / 平均正确率为 `byMode`（按轮次降序、模式名升序）；`created_at >= start_dt` 按 `DATE(created_at)` 分组的 7 天数据为 `days`，并计算 `week.activeDays`、`week.sessions`、`week.timeMs` 与按轮次加权的 `week.accuracy`（`round(accuracy 总和 / sessions)`）；返回 `{ok, generatedAt, totals, week:{days:7,...}, byMode, days}`。全部只读现有 `practice_records`，无新增表。
+- **测试要点**：未登录不发请求、本地 7 天与模式统计、掌握度 / 连续 / 印章、云端合并覆盖与刷新、失败回退、390 / 360 无横向溢出；后端空数据 / 多模式 / 多天 / 用户隔离 / 未登录 401。
+
+### 3.20 PWA（v1.6.0）
+
+- **Manifest**：`manifest.webmanifest` 含 `name: かな帖 · 五十音入门`、`short_name: かな帖`、`description`、`lang: zh-CN`、`start_url: ./index.html`、`scope: ./`、`display: standalone`、`orientation: portrait-primary`、`background_color` / `theme_color: #f7f3ea`，`icons` 为本地 `icons/icon-192.png`（192×192，`purpose: any`）、`icons/icon-512.png`（512×512，`purpose: any`）、`icons/icon-maskable-512.png`（512×512，`purpose: maskable`）；`index.html` 另声明 `apple-touch-icon`（`icons/apple-touch-icon.png`）与 192 PNG / SVG favicon。全部图标随仓库与发布包本地提供，无外部资源。
+- **Service Worker（`sw.js`）**：`CACHE_PREFIX = 'kanacho-static-'`、`CACHE_VERSION = 'v1.6.0'`、`CACHE_NAME` 组合为 `kanacho-static-v1.6.0`；`CORE_ASSETS` 共 15 项：`./`、`./index.html`、`css/style.css`、`js/data.js`、`js/content.js`、`js/score.js`、`js/live.js`、`js/tutor.js`、`js/app.js`、`favicon.svg`、`manifest.webmanifest`、4 个 `icons/*.png`。`install` 用 `Request(asset, {cache: 'reload'})` 逐项预缓存（单个失败不阻塞），完成后 `skipWaiting()`；`activate` 删除所有 `kanacho-static-` 前缀但非当前版本的旧缓存并 `clients.claim()`。
+- **请求策略与隐私边界**：`isCacheableRequest` 只允许同源 `GET`，明确跳过 `/api/` 与 `/api`，跳过携带 `Authorization` 或 `X-Kanacho-Token` 的请求；`navigate` 请求使用 network-first（成功时回写 `.index.html` 缓存，失败回退缓存的 `./index.html` 或 `./`）；其他静态资源 cache-first，未命中时 fetch 并仅缓存 `response.ok && response.type === 'basic'` 的响应；`isStaticPath` 仅覆盖 `/`、`/index.html`、`/css/`、`/js/`、`/icons/`、`/favicon.svg`、`/manifest.webmanifest`、`/sw.js`。不缓存 API 响应、会话 token、学习进度、临时密码或任何敏感数据；缓存位于浏览器 Cache Storage。
+- **注册条件与状态**：`registerServiceWorker()` 在 `init` 末尾调用；仅当 `navigator.serviceWorker` 存在且处于安全上下文（`https:`，或 `http:` 且主机为 `localhost` / `127.0.0.1` / `[::1]` / `::1`）时注册 `sw.js`；`file://` 与普通局域网 HTTP 直接静默返回，不抛错、不请求。状态 `app.pwa` 含 `supported`、`registered`、`error`、`scope`，通过 `KanaCloud.getState().pwa` 与 `KanaApp.getPwaState()` 暴露供测试检查；注册失败记录中文错误但不影响页面其他功能。
+- **后端响应**：`GET /manifest.webmanifest` 返回 `application/manifest+json` 且 `Cache-Control: no-cache`；`GET /sw.js` 返回 `application/javascript; charset=utf-8`、`Cache-Control: no-cache` 与 `Service-Worker-Allowed: /`；`/icons` 挂载静态目录；`/` 与 `/index.html` 返回 `Cache-Control: no-cache`，确保更新版本后能拿到新页面与 SW。文件缺失时 404 JSON 错误。
+- **零外链与离线**：`tests/smoke.py:test_offline_assets` 扩展扫描 `index.html`、CSS、JS、`manifest.webmanifest`、`sw.js`，断言不包含 `http://` / `https://`；本地服务器与 `file://` 均不依赖网络；`file://` 下不注册 Service Worker 且无控制台报错，页面基础功能与学习报告仍可用。
+
 ## 4. 后续未开发功能点
 
 以下按建议优先级排列；每项列出当前实现现状、可落地思路与大致改动位置、主要注意事项。优先级为建议值，实际排期需结合部署与用户需求调整。
 
 ### P0：部署上线与生产化
 
-- **现状**：v1.5.0 已落地部署资产：`deploy/kanacho.service`（systemd unit）、`deploy/nginx-kanacho.conf`（反向代理 + HTTPS 示例）、`deploy/CHECKLIST.md`（上线检查清单）与 `docs/DEPLOY.md`；`/api/health` 返回 `version` 与 `database` 状态；`ADMIN_USERNAMES` 控制管理员身份；`.env.example` 提供占位配置。仍无在线托管站点、无自动化部署 / CI 配置、无监控告警与自动备份脚本；成绩限频仍在单进程内存中，重启清零，多进程各自计数；静态站与 API 默认由同一 Uvicorn 进程提供。
+- **现状**：v1.5.0 已落地部署资产：`deploy/kanacho.service`（systemd unit）、`deploy/nginx-kanacho.conf`（反向代理 + HTTPS 示例）、`deploy/CHECKLIST.md`（上线检查清单）与 `docs/DEPLOY.md`；`/api/health` 返回 `version` 与 `database` 状态；`ADMIN_USERNAMES` 控制管理员身份；`.env.example` 提供占位配置。v1.6.0 已加入一次性算术验证码、注册 / 登录限频、登录失败锁定、基础密码强度校验与 `/api/chat` 按用户 / IP 限频，并更新部署指南、Nginx 真实 IP 转发头与 PWA HTTPS 要求。仍无在线托管站点、无自动化部署 / CI 配置、无监控告警与自动备份脚本；成绩提交、注册 / 登录、登录失败、验证码与聊天限频均保存在单进程内存中，重启清零，多进程各自计数；静态站与 API 默认由同一 Uvicorn 进程提供；PWA 需 HTTPS（localhost 例外）。
 - **思路 / 大致改哪里**：
   - 部署层：按 `docs/DEPLOY.md` 完成 Nginx / Caddy 反向代理 + HTTPS 证书与 systemd 托管；数据库只监听本机 / 内网；后续补充自动部署脚本 / Dockerfile 与 CI 流水线。
-  - 生产加固：收紧 `CORS_ORIGINS` 为实际站点来源（默认示例已要求），`SESSION_TTL_DAYS` 按需调整；为 `/api/chat` 与 `/api/scores` 增加反向代理层限流；配置日志轮转、监控探活与数据库定时备份 / 恢复演练；考虑把内容审核 / 审计日志纳入管理后台。
-  - 多实例扩展前，将 `backend/app.py` 中 `app.state.score_rate_events` 的进程内限频替换为 Redis / 数据库共享计数，否则多 worker 下限制不准确。
+  - 生产加固：收紧 `CORS_ORIGINS` 为实际站点来源（默认示例已要求），`SESSION_TTL_DAYS` 按需调整；按 `docs/DEPLOY.md` 与 `deploy/CHECKLIST.md` 确认 Nginx 转发 `X-Real-IP` / `X-Forwarded-For`（使 IP 限频与登录失败锁定生效）、配置 HTTPS（同时为语音 / 录音 / Live 与 PWA 提供安全上下文），并按需下调 `REGISTER_RATE_LIMIT`、`LOGIN_RATE_LIMIT`、`LOGIN_FAILURE_LIMIT`、`CHAT_RATE_LIMIT`；为 `/api/chat` 与 `/api/scores` 增加反向代理层限流；配置日志轮转、监控探活与数据库定时备份 / 恢复演练；考虑把内容审核 / 审计日志纳入管理后台。
+  - 多实例扩展前，将 `backend/app.py` 中 `app.state.score_rate_events`、`rate_events`、`captcha_items`、`login_failures` 的进程内状态替换为 Redis / 数据库共享计数与存储，否则多 worker 下限制不准确且验证码 / 失败锁定不共享。
   - 将内容校验、Python 编译、真实数据库后端测试、e2e、Playwright 回归与发布包校验接入 CI。
 - **注意事项**：不要把 `.env`、数据库 3306 暴露到公网；HTTPS 也是语音 / 录音 / Live 所需安全上下文的前提；部署变更涉及真实凭据与共享基础设施，应单独授权并做好回滚；当前没有独立迁移框架，升级时仍需执行 `python3 backend/init_db.py` 触发内置的幂等补列迁移（旧库补齐 `users.is_admin` 与 `sync_data.version`，并按 `ADMIN_USERNAMES` 同步管理员标记）。
 
-### P1：找回密码
+### P1：找回密码（管理员重置已支持，邮箱自助为可选扩展）
 
-- **现状**：`users` 表只有 `username` 与密码哈希，没有邮箱 / 手机等联系方式；`POST /api/auth/change-password` 需要已登录且知道旧密码；前端「云端账号」仅支持改密与注销，README 明确说明暂不提供找回密码。
-- **思路 / 大致改哪里**：
+- **现状**：v1.6.0 已提供管理员替代方案：登录页「忘记密码？」提示联系管理员；管理员可在「学习记录 → 用户管理」查看注册用户并重置密码，后端生成 `Kana-` + 10 位随机临时密码、清空目标全部会话并返回一次性展示的临时密码（禁止重置自己）。仍不提供邮箱 / 手机自助找回：`users` 表只有 `username` 与密码哈希，没有邮箱 / 手机等联系方式；`POST /api/auth/change-password` 需要已登录且知道旧密码。
+- **思路 / 大致改哪里（若未来需要自助找回）**：
   - 数据库：在 `users` 增加邮箱字段（或独立 `user_emails` 表）与验证状态；新增 `password_resets` 表保存哈希后的一次性重置 token、`user_id`、`expires_at`、`used_at`。
-  - 后端：在 `backend/app.py` 增加 `POST /api/auth/forgot-password`（发送邮件 / 验证码）与 `POST /api/auth/reset-password`（校验 token 后更新密码哈希并删除该用户所有会话），在 `backend/security.py` 复用 token 生成与哈希；发送邮件配置走 `.env`。
-  - 前端：登录表单旁增加「忘记密码」流程与状态提示，复用 `cloudRequest` 与统一错误提示。
-- **注意事项**：防止账号枚举——无论账号是否存在都返回一致的提示并控制发送频率；token 只存摘要、短有效期、一次性使用；重置密码后使既有会话失效；邮件服务凭据只放服务端环境变量；如果当前用户名体系不要求邮箱，建议允许绑定 / 验证邮箱后再启用找回。
+  - 后端：在 `backend/app.py` 增加 `POST /api/auth/forgot-password`（发送邮件 / 验证码）与 `POST /api/auth/reset-password`（校验 token 后更新密码哈希并删除该用户所有会话），在 `backend/security.py` 复用 token 生成与哈希；发送邮件配置走 `.env`，并继续复用现有密码强度校验与验证码 / 限频机制。
+  - 前端：登录表单旁在现有「忘记密码？」提示基础上扩展邮箱找回流程与状态提示，复用 `cloudRequest` 与统一错误提示。
+- **注意事项**：防止账号枚举——无论账号是否存在都返回一致的提示并控制发送频率；token 只存摘要、短有效期、一次性使用；重置密码后使既有会话失效；邮件服务凭据只放服务端环境变量；管理员重置得到的临时密码只在管理员界面显示一次，不落库明文、不写日志，应通过安全渠道转告用户并提醒登录后及时修改；如果当前用户名体系不要求邮箱，建议允许绑定 / 验证邮箱后再启用自助找回。
 
 ### P1：好友榜 / 班级榜
 
@@ -761,12 +837,12 @@ v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测�
 
 ### P2：管理员与内容审核
 
-- **现状**：v1.5.0 已引入 `users.is_admin`（由 `ADMIN_USERNAMES` 判定并在注册 / 登录 / 初始化时同步，登录返回 `isAdmin`）与 `require_admin` 鉴权，管理员可维护在线课时；普通用户与未登录访问 `/api/admin/*` 分别返回 403 `admin_required` 与 401。尚无 `status` / 封禁字段、审计日志、举报审核或用户管理后台；全站榜公开显示用户名与用户填写的 `detail`（≤160 字符）；`/api/scores` 有基础校验与进程内限频，`/api/chat` 无需登录也没有服务端限频。
+- **现状**：v1.5.0 已引入 `users.is_admin`（由 `ADMIN_USERNAMES` 判定并在注册 / 登录 / 初始化时同步，登录返回 `isAdmin`）与 `require_admin` 鉴权，管理员可维护在线课时；v1.6.0 新增管理员「用户管理」：`GET /api/admin/users` 查看用户、练习次数与最近练习时间，`POST /api/admin/users/{id}/reset-password` 生成一次性临时密码并清空目标全部会话（禁止重置自己，普通用户 403 `admin_required`、未登录 401）。`/api/chat` 已按登录用户或 IP 限频，注册 / 登录已有验证码、限频与登录失败锁定。仍无 `status` / 封禁字段、审计日志、举报审核、用户删除后台或共享配额；全站榜公开显示用户名与用户填写的 `detail`（≤160 字符）；`/api/scores` 有基础校验与进程内限频。
 - **思路 / 大致改哪里**：
   - 数据库迁移：为 `users` 增加 `status`（active / banned），新增 `audit_logs`（管理员操作、时间、目标对象）与可选举报 / 审核记录表；`require_user` 增加封禁状态检查。
-  - 后端：基于现有 `require_admin` 增加用户查询 / 封禁 / 解封 / 删除会话、成绩或内容下架 / 举报处理等接口；对 `/api/chat` 增加登录或服务端限流 / 配额；评分 `detail` 做敏感词 / 长度与展示转义；为管理员操作写审计日志。
-  - 前端：在现有「课程管理」外增加用户管理与审计只读视图。
-- **注意事项**：最小权限与防提权（普通接口不能接受 `is_admin` / `role` 字段修改；`ADMIN_USERNAMES` 只从服务端环境变量读取）；管理员初始化不要硬编码默认密码；审计日志不记录密码、token、API Key 等敏感数据；封禁用户后让其会话立即失效；管理操作需二次确认并保留可追溯记录；若公开榜涉及个人信息，应提供隐藏 / 改名校验。
+  - 后端：基于现有 `require_admin` 与用户管理接口增加封禁 / 解封、删除会话、成绩或内容下架 / 举报处理等接口；为管理员重置密码等敏感操作写审计日志（只记操作者、目标用户、时间，不记临时密码）；评分 `detail` 做敏感词 / 长度与展示转义；把 `/api/chat` 的进程内限频升级为共享配额并记录用量。
+  - 前端：在现有「课程管理」「用户管理」外增加封禁状态、审计只读视图与分页 / 搜索。
+- **注意事项**：最小权限与防提权（普通接口不能接受 `is_admin` / `role` 字段修改；`ADMIN_USERNAMES` 只从服务端环境变量读取）；管理员初始化不要硬编码默认密码；审计日志不记录密码、token、临时密码、API Key 等敏感数据；封禁用户后让其会话立即失效；管理操作需二次确认并保留可追溯记录；若公开榜涉及个人信息，应提供隐藏 / 改名校验。
 
 ### P2 / P3：在线课时编辑
 
@@ -778,7 +854,7 @@ v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测�
 
 ### P3：其他可做的工程化补强
 
-- **共享限频与配额**：将成绩提交限频改为 Redis / MySQL 共享窗口，并为 `/api/chat`、登录 / 注册增加按 IP 与账号的限频。
+- **共享限频与配额**：v1.6.0 已实现成绩提交、`/api/chat`、注册 / 登录、登录失败锁定与验证码的进程内限流 / 状态，但仍为单进程内存、重启清零、多 worker 各自计数；下一步将这些状态迁移到 Redis / MySQL 共享窗口，并结合账号维度做配额与监控。
 - **自动化测试与发布流水线**：把内容校验、Python 编译、后端真实 MySQL 测试、Playwright 回归与 zip 校验接入 CI，减少手工发版遗漏。
 - **可观测性与备份**：结构化日志、错误上报、健康检查监控、数据库定时备份与恢复演练、发布包校验和公告。
 
@@ -834,7 +910,7 @@ v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测�
 
 - **表结构源文件**：`backend/schema.sql` 是唯一建表脚本，使用 `CREATE TABLE IF NOT EXISTS`、InnoDB、`utf8mb4` / `utf8mb4_unicode_ci`，保持 MySQL 5.7 / 8.0 与 MariaDB 兼容。
 - **新库与旧库**：
-  1. 先在 `schema.sql` 写入最终的建表 / 列定义（含合理默认值，避免 NOT NULL 无默认值导致旧数据迁移失败），确保新库直接执行即可得到最新结构。v1.5.0 的 `friendships`、`classes`、`class_members`、`lessons` 四张新表通过 `CREATE TABLE IF NOT EXISTS` 在 `init_database()` 中自动创建，无需单独迁移脚本。
+  1. 先在 `schema.sql` 写入最终的建表 / 列定义（含合理默认值，避免 NOT NULL 无默认值导致旧数据迁移失败），确保新库直接执行即可得到最新结构。v1.5.0 的 `friendships`、`classes`、`class_members`、`lessons` 四张新表通过 `CREATE TABLE IF NOT EXISTS` 在 `init_database()` 中自动创建，无需单独迁移脚本；v1.6.0 无 schema 变化（仍为 8 张表），验证码、限频、登录失败锁定为进程内存态，学习报告直接聚合现有 `practice_records`，`init_db.py` 可幂等重复执行。
   2. 对已存在表的增量变更，在 `backend/db.py:init_database()` 中按现有 `sync_data.version` / `users.is_admin` 迁移的写法增加幂等检查：查询 `information_schema.COLUMNS`（或 `STATISTICS` / `TABLES`）→ 缺少时执行 `ALTER TABLE ... ADD COLUMN ...` / 建索引。不要使用破坏性 `DROP`，也不要假设用户已重建库。`init_database()` 还会在配置了 `ADMIN_USERNAMES` 时把已存在的匹配用户名标记为 `is_admin = 1`（不自动取消已标记管理员）。
   3. `schema_statements()` 会去掉以 `--` 开头的行并按分号 `;` 切分 SQL，避免在 `schema.sql` 中加入包含内部分号的存储过程 / 触发器；如确需复杂语句，先调整该解析逻辑并补测试。
 - **查询与安全**：`backend/db.py:connect()` 使用 PyMySQL 参数化查询（`%s`）、`DictCursor`、事务（默认 `autocommit=False`）、UTC 会话时区；动态库名走 `validate_db_name`；所有新增 SQL 必须参数化，写操作注意 `commit` / `rollback` 与 `finally: conn.close()`（可参考 `_save_sync`、`delete_account`）。
@@ -846,10 +922,10 @@ v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测�
 
 ### 5.5 如何发布新版本
 
-以下流程按当前 v1.0.0–v1.5.0 的实际做法整理；发布涉及推送与创建 GitHub Release，需在获得对应授权后执行。
+以下流程按当前 v1.0.0–v1.6.0 的实际做法整理；发布涉及推送与创建 GitHub Release，需在获得对应授权后执行。
 
 1. **更新版本号与文档**
-   - 修改 `backend/app.py` 的 `APP_VERSION`（及文件头 docstring 中的版本说明）、`tests/test_backend.py` 与 `tests/test_e2e_backend.py` 中健康检查期望的版本号与测试文件说明；查看旧版本字符串引用：`grep -rn "1\.5\.0" --exclude-dir=.git --exclude=kanacho-site.zip .`（按实际版本替换），更新 README / `docs/DEPLOY.md` 中版本相关说明与本节开发记录时间线 / 测试数字。
+   - 修改 `backend/app.py` 的 `APP_VERSION`、`sw.js` 的 `CACHE_VERSION`（及文件头 docstring 与 `deploy/kanacho.service` Description 等版本说明）、`tests/test_backend.py` 与 `tests/test_e2e_backend.py` 中健康检查期望的版本号与测试文件说明；查看旧版本字符串引用：`grep -rn "1\.6\.0" --exclude-dir=.git --exclude=kanacho-site.zip .`（按实际版本替换），更新 README / `docs/DEPLOY.md` / `deploy/CHECKLIST.md` 中版本相关说明与本节开发记录时间线 / 测试数字。
    - 若课程内容有变化，先完成 `python3 tools/build_content.py` 并确认 `python3 tools/build_content.py --check` 通过。
 2. **静态检查与测试**
    - 语法与内容检查：
@@ -857,6 +933,8 @@ v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测�
      ```bash
      python3 -m py_compile backend/app.py backend/config.py backend/db.py backend/lessons.py backend/security.py backend/init_db.py server.py tools/validate_content.py tools/build_content.py tests/smoke.py tests/test_backend.py tests/test_e2e_backend.py
      node --check js/app.js
+     node --check js/tutor.js
+     node --check sw.js
      python3 tools/validate_content.py
      python3 tools/build_content.py --check
      ```
@@ -871,16 +949,16 @@ v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测�
        TEST_DB_NAME=kanacho_test KANACHO_REQUIRE_DB=1 python3 tests/test_e2e_backend.py
      ```
 
-   - 前端回归：终端 1 启动 `python3 -m http.server 8765`，终端 2 运行 `python3 tests/smoke.py`（含 `file://` 离线、零外链与 360 / 390 移动端检查）。
+   - 前端回归：终端 1 启动 `python3 -m http.server 8765`，终端 2 运行 `python3 tests/smoke.py`（含 `file://` 离线、零外链、PWA 缓存与 360 / 390 移动端检查）。
    - 检查 `git status` 与 `git diff`，确认没有 `.env`、密钥、测试日志或 `__pycache__` 混入。
 3. **打包发布资产**
-   - 在干净工作树构造 `kanacho-site.zip`（该文件已被 `.gitignore` 忽略，**作为 Release 资产上传，不提交到 Git**）。当前 v1.5.0 资产清单为 33 个文件：在 v1.4.0 的 27 个文件（`index.html`、`favicon.svg`、`css/`、`js/`、`content/`、`tools/`、`backend/`（含 `__init__.py` 与 `schema.sql`，不含 `__pycache__`）、`server.py`、`requirements.txt`、`.env.example`、`README.md`、`tests/smoke.py`、`tests/test_backend.py`）基础上新增 `backend/lessons.py`、`tests/test_e2e_backend.py`、`deploy/`（3 个文件）与 `docs/DEPLOY.md`。不包含 `docs/DEVELOPMENT.md`、`.env`、`.git` 与缓存。
+   - 在干净工作树构造 `kanacho-site.zip`（该文件已被 `.gitignore` 忽略，**作为 Release 资产上传，不提交到 Git**）。当前 v1.6.0 资产清单为 39 个文件：在 v1.5.0 的 33 个文件（`index.html`、`favicon.svg`、`css/`、`js/`、`content/`、`tools/`、`backend/`（含 `__init__.py` 与 `schema.sql`，不含 `__pycache__`）、`deploy/`（3 个文件）、`docs/DEPLOY.md`、`server.py`、`requirements.txt`、`.env.example`、`README.md`、`tests/smoke.py`、`tests/test_backend.py`、`tests/test_e2e_backend.py`）基础上新增 `manifest.webmanifest`、`sw.js` 与 `icons/` 下 4 个 PNG 图标。不包含 `docs/DEVELOPMENT.md`、`.env`、`.git`、测试日志 / 临时元数据与缓存。
    - 示例命令（按需增删，务必排除敏感文件与缓存）：
 
      ```bash
      rm -f kanacho-site.zip
-     zip -r kanacho-site.zip index.html favicon.svg css js content tools backend deploy docs/DEPLOY.md server.py requirements.txt .env.example README.md tests \
-       -x '*.pyc' '*__pycache__*' '.env' 'backend/.env' 'tests/artifacts/*' 'tests/*.log' 'tests/*.pid'
+     zip -r kanacho-site.zip index.html favicon.svg manifest.webmanifest sw.js icons css js content tools backend deploy docs/DEPLOY.md server.py requirements.txt .env.example README.md tests \
+       -x '*.pyc' '*__pycache__*' '.env' 'backend/.env' 'tests/artifacts/*' 'tests/*.log' 'tests/*.pid' 'tests/repo-meta.json' 'tests/repo-page.html' 'tests/user-meta.json'
      unzip -l kanacho-site.zip
      sha256sum kanacho-site.zip
      stat -c '%s' kanacho-site.zip
@@ -911,8 +989,10 @@ v1.5.0 当前输出：`1 门课程，1 节课时，6 个内容块，5 道小测�
 
    - 发布后检查 `gh release view vX.Y.Z`、资产文件与远程提交哈希；按需下载资产复算大小 / SHA-256。
 6. **发布检查清单**
-   - [ ] 版本号在 `APP_VERSION`、后端测试期望、README / 文档中一致；
-   - [ ] `validate_content.py`、`build_content.py --check`、`py_compile`、后端真实库测试、前端 Playwright 回归全部通过；
-   - [ ] 课程 / 云同步旧数据兼容（旧库迁移与旧快照加载）已验证；
-   - [ ] zip 清单不含 `.env`、密钥、`.git`、缓存，大小与哈希记录在 Release；
+   - [ ] 版本号在 `APP_VERSION`、`sw.js` 的 `CACHE_VERSION`、后端测试期望、README / 文档 / 部署清单中一致；
+   - [ ] `validate_content.py`、`build_content.py --check`、`py_compile`、`node --check`（`js/app.js`、`js/tutor.js`、`sw.js`）、后端真实库测试、前端 Playwright 回归、真实端到端测试全部通过；
+   - [ ] 课程 / 云同步旧数据兼容（旧库迁移与旧快照加载）已验证；v1.6.0 无 schema 变化但旧库仍可重复执行 `init_db.py`；
+   - [ ] PWA 检查通过：manifest / sw 可达、`sw.js` 返回 `Cache-Control: no-cache` 与 `Service-Worker-Allowed: /`、本地图标存在、无外链、`file://` 不注册无报错、Service Worker 不缓存 `/api/` 与凭据请求；
+   - [ ] 安全验收通过：验证码一次性、注册 / 登录限频与登录失败锁定、密码强度校验、`/api/chat` 限频、管理员用户列表与重置密码（临时密码仅显示一次并清空目标会话）；
+   - [ ] zip 清单不含 `.env`、密钥、`.git`、日志、临时元数据与缓存，大小与哈希记录在 Release；
    - [ ] 提交与标签已推送，Release 标题、说明、资产与仓库链接完整；未授权时不推送、不创建 Release、不启用 GitHub Pages。

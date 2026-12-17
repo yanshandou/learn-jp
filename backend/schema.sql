@@ -1,4 +1,4 @@
--- かな帖 v1.5.0 数据库表结构（兼容 MySQL 5.7 / 8.0 与 MariaDB，utf8mb4）
+-- かな帖 v1.6.0 数据库表结构（兼容 MySQL 5.7 / 8.0 与 MariaDB，utf8mb4）
 -- 手动初始化示例：
 --   CREATE DATABASE kanacho CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 --   mysql -u kanacho -p kanacho < backend/schema.sql
